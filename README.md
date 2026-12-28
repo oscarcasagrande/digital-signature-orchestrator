@@ -167,7 +167,7 @@ O provider simulado continua sendo o padrão e nada exige credenciais. Para usar
 
 1. `cp .env.example .env` (o `.env` é ignorado pelo git e pelo Docker) e preencha as variáveis descritas no próprio arquivo.
 2. `Provider__Default=DocuSign` (ou `Lacuna`) no `.env`; `docker compose up -d --build` repassa as variáveis ao api e ao worker. Fora do Docker, API e Worker leem o `.env` automaticamente (variáveis do ambiente têm prioridade).
-3. **Webhooks** (URL pública, por exemplo um túnel): DocuSign Connect (JSON, HMAC) para `POST /v1/webhooks/docusign`; Lacuna para `POST /v1/webhooks/lacuna` com `X-Webhook-Secret`. O webhook só dispara uma reconciliação: o estado vem sempre do provider.
+3. **Webhooks** (URL pública, por exemplo um túnel): DocuSign Connect (JSON, HMAC) para `POST /v1/webhooks/docusign`; Lacuna para `POST /v1/webhooks/lacuna` com autenticação `Bearer`, `Basic` ou `X-Api-Key` (o token cadastrado no Signer é o `LACUNA_WEBHOOK_SECRET`). O webhook só dispara uma reconciliação: o estado vem sempre do provider.
 
 Detalhes: a escolha vale para **novos** processos (os existentes seguem o provider em que nasceram); com confirmação por código, o documento só é enviado ao provider depois que todos confirmam; a ordem sequencial usa o roteamento do provider; e-mail é obrigatório por signatário. Documento assinado e evidências: PDF combinado e Certificate of Completion (DocuSign); conteúdo assinado e relatório de assinaturas (Lacuna).
 

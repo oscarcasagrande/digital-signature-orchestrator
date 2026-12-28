@@ -349,7 +349,7 @@ public sealed class WorkflowEngine(
             {
                 var info = await provider.CreateProcessAsync(new CreateProviderProcessRequest(
                     p.Id, p.ExternalId, p.SignatureType,
-                    p.Signers.OrderBy(s => s.Position).Select(s => new ProviderSigner(s.Position, s.Name, s.Email, s.Document, s.Order)).ToList(), op.Attempt,
+                    p.Signers.OrderBy(s => s.Position).Select(s => new ProviderSigner(s.Position, s.Name, s.Email, s.Document, s.Order, s.SignatureType)).ToList(), op.Attempt,
                     Confirmation.SignerAdvancer.IsGated(p.Signers)), ct);
                 op.OutputJson = JsonSerializer.Serialize(new { providerProcessId = info.ProviderProcessId });
                 last = J("PROVIDER_SELECTED", "SYSTEM", Actor, new { provider = provider.Code }).Id;
@@ -407,6 +407,11 @@ public sealed class WorkflowEngine(
                         Move(BusinessStatus.CANCELLED);
                         last = J("PROCESS_CANCELLED", "PROVIDER", provider.Code).Id;
                         await Notify(BusinessStatus.CANCELLED);
+                        break;
+                    case ProviderStatuses.Expired:
+                        Move(BusinessStatus.EXPIRED);
+                        last = J("PROCESS_EXPIRED", "PROVIDER", provider.Code).Id;
+                        await Notify(BusinessStatus.EXPIRED);
                         break;
                     default:
                         if (st.NormalizedStatus == ProviderStatuses.PartiallySigned

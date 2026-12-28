@@ -46,6 +46,15 @@ public class DotEnvTests : IDisposable
     }
 
     [Fact]
+    public void Relative_file_variables_are_resolved_from_the_folder_of_the_env_file()
+    {
+        var k = Key("FILE");
+        File.WriteAllText(Path.Combine(_root, ".env"), $"{k}=./key.pem\n");
+        DotEnv.Load(Path.Combine(_root, "a", "b"));
+        Environment.GetEnvironmentVariable(k).Should().Be(Path.Combine(_root, "key.pem"));
+    }
+
+    [Fact]
     public void Existing_environment_variables_win_over_the_file()
     {
         var k = Key("W");
@@ -184,21 +193,79 @@ public class WebhookHandlerTests
         Ds(key: null).Verify(new Dictionary<string, string> { ["X-DocuSign-Signature-1"] = Sign(Body, "") }, Body).Authentic.Should().BeFalse();
     }
 
-    [Fact]
-    public void Lacuna_compares_the_shared_secret_and_finds_the_document_id_in_known_shapes()
+    [Theory]
+    [InlineData("Authorization", "Bearer s3cret", true)]
+    [InlineData("authorization", "bearer s3cret", true)]
+    [InlineData("Authorization", "Basic s3cret", true)]
+    [InlineData("X-Api-Key", "s3cret", true)]
+    [InlineData("Authorization", "s3cret", false)]
+    [InlineData("Authorization", "Bearer nope", false)]
+    [InlineData("X-Webhook-Secret", "s3cret", false)] // not one of the headers Signer sends
+    public void Lacuna_accepts_the_token_in_the_headers_the_vendor_documents(string header, string value, bool authentic)
     {
-        var h = new LacunaWebhookHandler(new LacunaOptions("k", "u", "s3cret"));
-        h.Verify(new Dictionary<string, string> { ["x-webhook-secret"] = "s3cret" }, """{"documentId":"d1","type":"DocumentConcluded"}""")
-            .Should().Be(new ProviderWebhookResultProxy(true, "d1", "DocumentConcluded").ToResult());
-        h.Verify(new Dictionary<string, string> { ["X-Webhook-Secret"] = "s3cret" }, """{"data":{"documentId":"d2"}}""").ProviderProcessId.Should().Be("d2");
-        h.Verify(new Dictionary<string, string> { ["X-Webhook-Secret"] = "s3cret" }, """{"id":"d3"}""").ProviderProcessId.Should().Be("d3");
-        h.Verify(new Dictionary<string, string> { ["X-Webhook-Secret"] = "nope" }, "{}").Authentic.Should().BeFalse();
-        h.Verify(new Dictionary<string, string>(), "{}").Authentic.Should().BeFalse();
-        new LacunaWebhookHandler(new LacunaOptions("k", "u", null)).Verify(new Dictionary<string, string> { ["X-Webhook-Secret"] = "" }, "{}").Authentic.Should().BeFalse();
+        var r = new LacunaWebhookHandler(new LacunaOptions("k", "u", "s3cret")).Verify(new Dictionary<string, string> { [header] = value },
+            """{"type":"DocumentConcluded","data":{"id":"d1","name":"x"},"eventId":"e1"}""");
+        r.Should().Be(authentic ? new ProviderWebhookResultProxy(true, "d1", "DocumentConcluded").ToResult() : new ProviderWebhookResultProxy(false, null, null).ToResult());
     }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("""{"type":1,"data":"x"}""")]
+    public void An_authentic_webhook_with_an_unknown_shape_is_not_an_error(string body) =>
+        new LacunaWebhookHandler(new LacunaOptions("k", "u", "s")).Verify(new Dictionary<string, string> { ["X-Api-Key"] = "s" }, body)
+            .Should().Be(new ProviderWebhookResultProxy(true, null, null).ToResult());
+
+    [Fact]
+    public void No_secret_configured_refuses_every_lacuna_webhook() =>
+        new LacunaWebhookHandler(new LacunaOptions("k", "u", null)).Verify(new Dictionary<string, string> { ["X-Api-Key"] = "" }, "{}").Authentic.Should().BeFalse();
 
     private sealed record ProviderWebhookResultProxy(bool A, string? P, string? E)
     {
         public Orchestrator.Application.Providers.ProviderWebhookResult ToResult() => new(A, P, E);
+    }
+}
+
+internal static class WebhookTestExtensions
+{
+    public static Orchestrator.Application.Providers.ProviderWebhookResult Verify(this Orchestrator.Application.Providers.IProviderWebhookHandler h,
+        Dictionary<string, string> headers, string body) => h.Verify(headers, Encoding.UTF8.GetBytes(body));
+}
+
+public class ProviderHttpTests
+{
+    private sealed class Stub(int status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)status) { Content = new StringContent(body) });
+    }
+
+    [Theory]
+    [InlineData(400, """{"errorCode":"HOURLY_APIINVOCATION_LIMIT_EXCEEDED","message":"x"}""", true, "HOURLY_APIINVOCATION_LIMIT_EXCEEDED")]
+    [InlineData(400, """{"errorCode":"INVALID_EMAIL_ADDRESS_FOR_RECIPIENT","message":"ana@example.com is invalid"}""", false, "INVALID_EMAIL_ADDRESS_FOR_RECIPIENT")]
+    [InlineData(422, """{"code":"FlowActionInvalid","message":"CPF 12345678909"}""", false, "FlowActionInvalid")]
+    [InlineData(400, """{"error":"consent for ana@example.com required"}""", false, null)]
+    [InlineData(503, "<html>ana@example.com</html>", true, null)]
+    public async Task Failures_keep_the_vendor_code_and_never_the_vendor_text(int status, string body, bool transient, string? code)
+    {
+        var ex = await Assert.ThrowsAsync<ProviderHttpException>(() => ProviderHttp.SendAsync(new HttpClient(new Stub(status, body)),
+            new HttpRequestMessage(HttpMethod.Get, "https://x.example"), "call", default));
+        ex.Transient.Should().Be(transient);
+        ex.Message.Should().Be($"call: HTTP {status} {code}".TrimEnd());
+    }
+
+    [Fact]
+    public void DocuSign_tabs_stay_inside_the_page_and_never_overlap()
+    {
+        var spots = Enumerable.Range(0, 27).Select(DocuSignAdapter.TabPosition).ToList();
+        spots.Should().OnlyHaveUniqueItems().And.OnlyContain(p => p.X >= 0 && p.X <= 500 && p.Y >= 0 && p.Y <= 720);
+    }
+
+    [Fact]
+    public void DocuSign_base_uri_is_accepted_with_and_without_restapi()
+    {
+        static string Base(string uri) => DocuSignOptions.From(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["DOCUSIGN_BASE_URI"] = uri }).Build()).BaseUri;
+        Base("https://na3.docusign.net").Should().Be("https://na3.docusign.net/restapi");
+        Base("https://na3.docusign.net/restapi/").Should().Be("https://na3.docusign.net/restapi");
     }
 }

@@ -137,6 +137,7 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
                 => BusinessStatus.PARTIALLY_SIGNED,
             ProviderStatuses.Rejected => BusinessStatus.REJECTED,
             ProviderStatuses.Cancelled => BusinessStatus.CANCELLED,
+            ProviderStatuses.Expired => BusinessStatus.EXPIRED,
             _ => null
         };
         var newlySigned = p.Signers.Where(s => !s.Signed && st.SignedPositions.Contains(s.Position)).OrderBy(s => s.Position).ToList();
@@ -168,7 +169,7 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
         if (target is not null)
         {
             // Rejection and the signature states are only reachable through SIGNATURE_IN_PROGRESS.
-            if (p.BusinessStatus == BusinessStatus.READY_FOR_SIGNATURE && target != BusinessStatus.CANCELLED)
+            if (p.BusinessStatus == BusinessStatus.READY_FOR_SIGNATURE && target is not (BusinessStatus.CANCELLED or BusinessStatus.EXPIRED))
                 await MoveAsync(BusinessStatus.SIGNATURE_IN_PROGRESS);
 
             switch (target)
@@ -191,6 +192,11 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
                     p.TransitionBusiness(BusinessStatus.CANCELLED, now);
                     lastEvent = J("PROCESS_CANCELLED", "PROVIDER", provider.Code, new { source = "reconciliation" }).Id;
                     await callbacks.EmitAsync(p, BusinessStatus.CANCELLED, correlationId, lastEvent, ct);
+                    break;
+                case BusinessStatus.EXPIRED:
+                    p.TransitionBusiness(BusinessStatus.EXPIRED, now);
+                    lastEvent = J("PROCESS_EXPIRED", "PROVIDER", provider.Code, new { source = "reconciliation" }).Id;
+                    await callbacks.EmitAsync(p, BusinessStatus.EXPIRED, correlationId, lastEvent, ct);
                     break;
             }
 

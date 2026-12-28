@@ -47,12 +47,13 @@ public static class FakeVendors
     }
 
     // ---- Lacuna --------------------------------------------------------------------------------------------------------------
-    public sealed class LzAction { public string Status = "Pending", Name = "", Email = "", Identifier = ""; public int Step; }
+    public sealed class LzAction { public string Status = "Pending", Name = "", Email = "", Identifier = ""; public int Step; public bool Electronic; }
     public sealed class LzDocument
     {
         public string Id = "", Status = "Pending", Description = "", CancelReason = "";
         public byte[] Content = [];
         public List<LzAction> Actions = [];
+        public string Tag = "";
     }
 
     public static readonly ConcurrentDictionary<string, byte[]> Uploads = new();
@@ -177,14 +178,23 @@ public static class FakeVendors
         lz.AddEndpointFilter(async (ctx, next) =>
             ctx.HttpContext.Request.Headers["X-Api-Key"] == LzApiKey ? await next(ctx) : Results.Unauthorized());
 
-        lz.MapPost("/uploads", async (HttpRequest r) =>
+        // POST /api/uploads only takes multipart/form-data; JSON uploads go to /api/uploads/bytes.
+        lz.MapPost("/uploads/bytes", async (HttpRequest r) =>
         {
             if (Injected("lz:upload") is { } f) return f;
-            using var ms = new MemoryStream();
-            await r.Body.CopyToAsync(ms);
+            var bytes = Convert.FromBase64String(JsonNode.Parse(await new StreamReader(r.Body).ReadToEndAsync())!["bytes"]!.GetValue<string>());
             var id = Guid.NewGuid().ToString("N");
-            Uploads[id] = ms.ToArray();
-            return Results.Json(new { id });
+            Uploads[id] = bytes;
+            return Results.Json(new { id, size = bytes.Length, digest = "" });
+        });
+
+        lz.MapGet("/documents", (HttpRequest r) =>
+        {
+            var found = Documents.Values.Where(d => d.Tag == r.Query["Tags"].ToString()).ToList();
+            return Results.Json(new
+            {
+                items = found.Select(d => new { id = d.Id, name = "x", tags = new[] { new { label = d.Tag.Split('|')[0], value = d.Tag.Split('|')[1] } } }), totalCount = found.Count
+            });
         });
 
         lz.MapPost("/documents", async (HttpRequest r) =>
@@ -199,10 +209,13 @@ public static class FakeVendors
                 Actions = body["flowActions"]!.AsArray().Select(a => new LzAction
                 {
                     Name = a!["user"]!["name"]!.GetValue<string>(), Email = a["user"]!["email"]!.GetValue<string>(),
-                    Identifier = a["user"]!["identifier"]?.GetValue<string>() ?? "", Step = a["step"]!.GetValue<int>()
-                }).ToList()
+                    Identifier = a["user"]!["identifier"]?.GetValue<string>() ?? "", Step = a["step"]!.GetValue<int>(),
+                    Electronic = a["allowElectronicSignature"]!.GetValue<bool>()
+                }).ToList(),
+                Tag = body["tags"]![0]!["label"]!.GetValue<string>() + "|" + body["tags"]![0]!["value"]!.GetValue<string>()
             };
             Documents[d.Id] = d;
+            if (Injected("lz:create-lost") is { } lost) return lost; // created, but the answer never reached the caller
             return Results.Json(new[] { new { documentId = d.Id } });
         });
 
@@ -210,7 +223,8 @@ public static class FakeVendors
         {
             if (Injected("lz:get") is { } f) return f;
             return Documents.TryGetValue(id, out var d)
-                ? Results.Json(new { id = d.Id, status = d.Status, flowActions = d.Actions.Select(a => new { status = a.Status, step = a.Step }).ToList() })
+                ? Results.Json(new { id = d.Id, status = d.Status, // reversed on purpose: the contract does not promise any order
+                    flowActions = d.Actions.AsEnumerable().Reverse().Select(a => new { status = a.Status, step = a.Step, user = new { name = a.Name, email = a.Email.ToUpperInvariant(), identifier = a.Identifier } }).ToList() })
                 : Results.NotFound();
         });
 

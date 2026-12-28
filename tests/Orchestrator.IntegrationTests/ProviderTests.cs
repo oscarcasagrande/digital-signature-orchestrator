@@ -396,12 +396,35 @@ public class ProviderTests(TestFixture f)
 
         doc.Actions[0].Status = "Completed";
         await f.WaitForStatusAsync(id, "PARTIALLY_SIGNED");
+        (await Detail(id)).GetProperty("signers").EnumerateArray().Select(s => s.GetProperty("signed").GetBoolean()).Should().Equal([true, false], "flow actions are matched by person");
         FakeVendors.LzComplete(doc.Id);
         await f.WaitForStatusAsync(id, "COMPLETED");
         var arts = (await Artifacts(id)).ToDictionary(a => a.GetProperty("type").GetString()!);
         Encoding.ASCII.GetString(await Download(id, arts["SIGNED_DOCUMENT"])).Should().Contain("%%LACUNA-SIGNED");
         Encoding.ASCII.GetString(await Download(id, arts["EVIDENCE"])).Should().Contain("lacuna signature report");
         (await Detail(id)).GetProperty("provider").GetString().Should().Be("LACUNA");
+    }
+
+    [Fact]
+    public async Task Lacuna_does_not_create_a_second_document_when_the_answer_of_the_first_was_lost()
+    {
+        FakeVendors.Fail("lz:create-lost", 1, 502);
+        var (id, _) = await CreateWithAsync("LACUNA", Signer("Ana", "ana@example.com"));
+        await f.WaitForStatusAsync(id, "SIGNATURE_IN_PROGRESS");
+        FakeVendors.Documents.Values.Count(d => d.Description == "orchestrator:" + id).Should().Be(1);
+        (await EventTypes(id)).Should().Contain("OPERATION_RETRY_SCHEDULED");
+    }
+
+    [Fact]
+    public async Task Lacuna_qualified_signers_must_use_a_certificate_and_an_expired_document_expires_the_process()
+    {
+        var (id, _) = await CreateWithAsync("LACUNA", Signer("Ana", "ana@example.com"), defaults: "{\"signatureType\":\"QUALIFIED\"}");
+        await f.WaitForStatusAsync(id, "SIGNATURE_IN_PROGRESS");
+        var doc = FakeVendors.LzByRef(id)!;
+        doc.Actions.Should().OnlyContain(a => !a.Electronic);
+        doc.Status = "Expired";
+        await f.WaitForStatusAsync(id, "EXPIRED");
+        (await EventTypes(id)).Should().Contain("PROCESS_EXPIRED");
     }
 
     [Fact]
@@ -425,10 +448,10 @@ public class ProviderTests(TestFixture f)
         var doc = FakeVendors.LzByRef(id)!;
         // park the polling loop's effect: complete at the provider, then notify
         FakeVendors.LzComplete(doc.Id);
-        var body = JsonSerializer.Serialize(new { type = "DocumentConcluded", documentId = doc.Id });
+        var body = JsonSerializer.Serialize(new { type = "DocumentConcluded", data = new { id = doc.Id, name = "contract.pdf" }, eventId = Guid.NewGuid() });
         HttpRequestMessage Req(string? secret) => new(HttpMethod.Post, "/v1/webhooks/lacuna")
         {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"), Headers = { { "X-Webhook-Secret", secret ?? "" } }
+            Content = new StringContent(body, Encoding.UTF8, "application/json"), Headers = { { "Authorization", "Bearer " + (secret ?? "") } }
         };
         (await f.Client.SendAsync(Req(null))).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         (await f.Client.SendAsync(Req("wrong"))).StatusCode.Should().Be(HttpStatusCode.Unauthorized);

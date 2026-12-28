@@ -355,7 +355,7 @@ echo "== real providers: simulated by default, webhooks signed and public (spec 
 curl -s "$BASE/v1/signature-processes/$ID" | grep -q '"provider":"SIMULATED"' || fail "the simulated provider must stay the default"
 [ "$(code -X POST "$BASE/v1/webhooks/docusign" -H "Content-Type: application/json" --data '{"event":"envelope-completed"}')" = "401" ] || fail "DocuSign webhook without signature expected 401 (and no token needed)"
 [ "$(code -X POST "$BASE/v1/webhooks/docusign" -H "X-DocuSign-Signature-1: AAAA" -H "Content-Type: application/json" --data '{}')" = "401" ] || fail "DocuSign webhook with a bad signature expected 401"
-[ "$(code -X POST "$BASE/v1/webhooks/lacuna" -H "X-Webhook-Secret: wrong" -H "Content-Type: application/json" --data '{}')" = "401" ] || fail "Lacuna webhook with a bad secret expected 401"
+[ "$(code -X POST "$BASE/v1/webhooks/lacuna" -H "X-Api-Key: wrong" -H "Content-Type: application/json" --data '{}')" = "401" ] || fail "Lacuna webhook with a bad secret expected 401"
 [ "$(code -X POST "$BASE/v1/webhooks/unknown" -H "Content-Type: application/json" --data '{}')" = "404" ] || fail "unknown provider webhook expected 404"
 curl -s "$BASE/swagger/v1/swagger.json" | grep -q '/v1/webhooks' && fail "webhook routes must not be in the public contract"
 git check-ignore -q .env 2>/dev/null || fail ".env must be git-ignored"

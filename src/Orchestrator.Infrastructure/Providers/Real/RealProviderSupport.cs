@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Orchestrator.Application.Abstractions;
@@ -33,6 +35,8 @@ public static class DotEnv
                 var value = line[(eq + 1)..].Trim();
                 if (value.Length >= 2 && (value[0] == '"' && value[^1] == '"' || value[0] == '\'' && value[^1] == '\'')) value = value[1..^1];
                 else if (value.Contains(" #", StringComparison.Ordinal)) value = value[..value.IndexOf(" #", StringComparison.Ordinal)].TrimEnd();
+                // "./key.pem" means "next to this .env", whatever the directory the process was started from.
+                if (key.EndsWith("_FILE", StringComparison.Ordinal) && value.Length > 0 && !Path.IsPathRooted(value)) value = Path.GetFullPath(Path.Combine(dir.FullName, value));
                 if (Environment.GetEnvironmentVariable(key) is null) { Environment.SetEnvironmentVariable(key, value); loaded++; }
             }
             return loaded;
@@ -76,13 +80,17 @@ public sealed record DocuSignOptions(string? IntegrationKey, string? UserId, str
 
     public static DocuSignOptions From(IConfiguration c) => new(
         Clean(c["DOCUSIGN_INTEGRATION_KEY"]), Clean(c["DOCUSIGN_USER_ID"]), Clean(c["DOCUSIGN_ACCOUNT_ID"]), ReadKey(c),
-        (Clean(c["DOCUSIGN_BASE_URI"]) ?? DefaultBaseUri).TrimEnd('/'), Clean(c["DOCUSIGN_AUTH_SERVER"]) ?? DefaultAuthServer, Clean(c["DOCUSIGN_CONNECT_HMAC_KEY"]));
+        RestBase(Clean(c["DOCUSIGN_BASE_URI"]) ?? DefaultBaseUri), Clean(c["DOCUSIGN_AUTH_SERVER"]) ?? DefaultAuthServer, Clean(c["DOCUSIGN_CONNECT_HMAC_KEY"]));
 
     public IReadOnlyList<string> Missing() => new[]
     {
         (IntegrationKey, "DOCUSIGN_INTEGRATION_KEY"), (UserId, "DOCUSIGN_USER_ID"), (AccountId, "DOCUSIGN_ACCOUNT_ID"),
         (PrivateKeyPem, "DOCUSIGN_PRIVATE_KEY or DOCUSIGN_PRIVATE_KEY_FILE")
     }.Where(x => string.IsNullOrWhiteSpace(x.Item1)).Select(x => x.Item2).ToList();
+
+    /// <summary>DocuSign shows the account base URI without "/restapi" (e.g. https://na3.docusign.net): accept both forms.</summary>
+    private static string RestBase(string uri) =>
+        uri.TrimEnd('/') is var u && u.EndsWith("/restapi", StringComparison.OrdinalIgnoreCase) ? u : u + "/restapi";
 
     private static string? ReadKey(IConfiguration c)
     {
@@ -123,12 +131,29 @@ public static class ProviderHttp
         if (res.IsSuccessStatusCode) return res;
 
         var status = (int)res.StatusCode;
-        var body = "";
-        try { body = await res.Content.ReadAsStringAsync(ct); } catch { /* body is optional */ }
-        body = body.Length > 300 ? body[..300] : body;
+        string? code = null;
+        try { code = ErrorCode(await res.Content.ReadAsStringAsync(ct)); } catch (Exception ex) when (ex is HttpRequestException or IOException) { /* body is optional */ }
         res.Dispose();
-        var transient = status == 401 || Orchestrator.Application.Resilience.ErrorClassifier.FromHttpStatus(status) == ErrorClass.TRANSIENT;
-        throw new ProviderHttpException($"{what}: HTTP {status} {body}".TrimEnd(), status, transient);
+        // DocuSign reports throttling (hourly, burst, polling) as HTTP 400 or 429 depending on the account: the code is what is stable.
+        var throttled = code?.EndsWith("LIMIT_EXCEEDED", StringComparison.OrdinalIgnoreCase) == true;
+        var transient = throttled || status == 401 || Orchestrator.Application.Resilience.ErrorClassifier.FromHttpStatus(status) == ErrorClass.TRANSIENT;
+        throw new ProviderHttpException($"{what}: HTTP {status} {code}".TrimEnd(), status, transient);
+    }
+
+    /// <summary>
+    /// Only the vendor error code: the message ends up in the journal, DLQ and API, and vendor error texts can quote names, e-mails or documents.
+    /// </summary>
+    public static string? ErrorCode(string body)
+    {
+        try
+        {
+            if (JsonNode.Parse(body) is not JsonObject o) return null;
+            foreach (var name in new[] { "errorCode", "code", "error" })
+                if (o[name] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length is > 0 and <= 80 && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
+                    return s;
+        }
+        catch (JsonException) { /* not JSON */ }
+        return null;
     }
 
     public static StringContent Json(string json) => new(json, Encoding.UTF8, "application/json");

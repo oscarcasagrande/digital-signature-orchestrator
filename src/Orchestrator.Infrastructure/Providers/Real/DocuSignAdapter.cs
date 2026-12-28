@@ -142,7 +142,7 @@ public sealed class DocuSignAdapter(IOrchestratorDb db, IHttpClientFactory http,
                         {
                             ["signHereTabs"] = new JsonArray(new JsonObject
                             {
-                                ["documentId"] = "1", ["pageNumber"] = "1", ["xPosition"] = "100", ["yPosition"] = (200 + s.Position * 60).ToString()
+                                ["documentId"] = "1", ["pageNumber"] = "1", ["xPosition"] = TabPosition(s.Position).X.ToString(), ["yPosition"] = TabPosition(s.Position).Y.ToString()
                             })
                         }
                     }).ToArray())
@@ -167,11 +167,14 @@ public sealed class DocuSignAdapter(IOrchestratorDb db, IHttpClientFactory http,
         return new ProviderProcessInfo(pp.ProviderProcessId, pp.NormalizedStatus, pp.MetadataJson);
     }
 
+    /// <summary>Signature spots of page 1: three columns of nine, so every tab stays inside the page (Letter/A4, 72 dpi).</summary>
+    public static (int X, int Y) TabPosition(int position) => (60 + position / 9 % 3 * 180, 200 + position % 9 * 60);
+
     private async Task<string?> FindByReferenceAsync(string reference, CancellationToken ct)
     {
         var from = Uri.EscapeDataString(clock.UtcNow.AddDays(-30).ToString("yyyy-MM-dd"));
-        var json = await GetJsonAsync($"/envelopes?from_date={from}&custom_field=orchestratorRef%3D{Uri.EscapeDataString(reference)}", "DocuSign find envelope", ct);
-        return json?["envelopes"]?.AsArray().FirstOrDefault()?["envelopeId"]?.GetValue<string>();
+        var json = await GetJsonAsync($"/envelopes?from_date={from}&status=any&custom_field=orchestratorRef%3D{Uri.EscapeDataString(reference)}", "DocuSign find envelope", ct);
+        return json?["envelopes"]?.AsArray().FirstOrDefault(e => e?["status"]?.GetValue<string>()?.ToLowerInvariant() is not ("voided" or "deleted"))?["envelopeId"]?.GetValue<string>();
     }
 
     public async Task SendDocumentAsync(string externalReference, string fileName, CancellationToken ct)
@@ -196,6 +199,7 @@ public sealed class DocuSignAdapter(IOrchestratorDb db, IHttpClientFactory http,
             "completed" => ProviderStatuses.Signed,
             "declined" => ProviderStatuses.Rejected,
             "voided" => ProviderStatuses.Cancelled,
+            "created" when pp.NormalizedStatus == ProviderStatuses.Cancelled => ProviderStatuses.Cancelled, // a cancelled draft cannot be voided remotely
             _ when signedPositions.Count > 0 => ProviderStatuses.PartiallySigned,
             _ => ProviderStatuses.Pending
         };
@@ -248,10 +252,10 @@ public sealed class DocuSignWebhookHandler(DocuSignOptions options) : IProviderW
 {
     public string ProviderCode => ProviderCodes.DocuSign;
 
-    public ProviderWebhookResult Verify(IReadOnlyDictionary<string, string> headers, string body)
+    public ProviderWebhookResult Verify(IReadOnlyDictionary<string, string> headers, byte[] body)
     {
         if (string.IsNullOrEmpty(options.ConnectHmacKey)) return new(false, null, null);
-        var expected = HMACSHA256.HashData(Encoding.UTF8.GetBytes(options.ConnectHmacKey), Encoding.UTF8.GetBytes(body));
+        var expected = HMACSHA256.HashData(Encoding.UTF8.GetBytes(options.ConnectHmacKey), body);
         var ok = false;
         foreach (var (name, value) in headers)
         {
@@ -265,6 +269,6 @@ public sealed class DocuSignWebhookHandler(DocuSignOptions options) : IProviderW
             var json = JsonNode.Parse(body);
             return new(true, json?["data"]?["envelopeId"]?.GetValue<string>() ?? json?["envelopeId"]?.GetValue<string>(), json?["event"]?.GetValue<string>());
         }
-        catch (JsonException) { return new(true, null, null); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return new(true, null, null); }
     }
 }
