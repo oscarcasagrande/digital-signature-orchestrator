@@ -187,3 +187,22 @@ Verificação (reexecutada nesta revisão):
 | Links e âncoras de PRD.md e ARCHITECTURE.md | válidos; títulos 1 a 52 idênticos aos da v1.0 |
 
 Divergências de documentação encontradas e **não corrigidas** (fora do escopo desta revisão; listadas na seção 54 do PRD, item L-33): `README.md` (serviços do compose, número de abas, formulário de login), `specs/009` ("sem refresh token", superado por D-091) e o título do teste `ProcessDetail.test.tsx` ("nine tabs", que verifica dez abas).
+
+# Spec 012: prontidão para produção (2026-12-28)
+
+Entregue na branch `feat/012-production-readiness`, um commit por etapa ([spec](../specs/012-production-readiness/spec.md), decisões D-095 a D-106):
+1. Segregação por cliente, mensagens venenosas e validação de entrada.
+2. Guarda de inicialização, redes internas bloqueadas, .NET 10 e CI.
+3. Adapters DocuSign e Lacuna conforme os contratos publicados.
+4. Consumo concorrente, consulta com espera crescente, limpeza e cancelamento durável.
+5. Código por SMTP, prazo de assinatura e sessão de proofing ligada ao signatário.
+
+| Verificação | Resultado |
+|---|---|
+| Testes unitários (.NET) | 329 passando |
+| Testes de integração (.NET, Testcontainers) | 266 passando, 2 pulados (`Live*`, sem credenciais) |
+| Testes do portal (Vitest) e build | 103 passando; build ok |
+| Smoke test contra `docker compose` (projeto isolado) | `SMOKE TEST PASSED` |
+| Sandboxes DocuSign e Lacuna | **não verificado** (sem credenciais) |
+| Envio por um servidor SMTP real | **não verificado** (testado contra um servidor SMTP falso) |
+| Workflow de CI no GitHub | **não verificado** (branch não enviada) |
