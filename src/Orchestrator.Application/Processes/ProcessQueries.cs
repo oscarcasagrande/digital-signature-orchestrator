@@ -196,7 +196,7 @@ public sealed class ProcessQueries(IOrchestratorDb db, IClock clock, Microsoft.E
         if (!await db.Processes.AnyAsync(x => x.Id == id, ct)) throw new NotFoundException("Process");
     }
 
-    private static (int, int) Norm(int page, int size) => (Math.Max(1, page), Math.Clamp(size <= 0 ? 50 : size, 1, MaxPageSize));
+    private static (int, int) Norm(int page, int size) => Paging.Normalize(page, size);
 
     private static JsonElement? Parse(string? json) => json is null ? null : JsonDocument.Parse(json).RootElement.Clone();
 }

@@ -48,6 +48,7 @@ public sealed class ProblemDetailsMiddleware(RequestDelegate next, ILogger<Probl
                 Orchestrator.Application.Confirmation.CodeExpiredException => (410, "Code expired", null),
                 Orchestrator.Application.Confirmation.CodeLockedException => (423, "Code locked", null),
                 Orchestrator.Application.Confirmation.RateLimitedException => (429, "Too many requests", null),
+                BadHttpRequestException b => (b.StatusCode, b.StatusCode == 413 ? "Request body too large" : "Bad request", null),
                 NotFoundException => (404, "Not found", null),
                 InvalidLinkException => (403, "Invalid download link", null),
                 LinkExpiredException => (410, "Download link expired", null),

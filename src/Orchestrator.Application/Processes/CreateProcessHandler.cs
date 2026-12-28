@@ -30,9 +30,7 @@ public sealed class CreateProcessHandler(
         if (string.IsNullOrWhiteSpace(idempotencyKey)) keyErrors.Add(new("Idempotency-Key", "Header is required"));
         else if (idempotencyKey.Length > 128) keyErrors.Add(new("Idempotency-Key", "Max length is 128"));
 
-        JsonNode? root = null;
-        try { root = JsonNode.Parse(body); }
-        catch (System.Text.Json.JsonException) { keyErrors.Add(new("body", "Invalid JSON")); }
+        var root = RequestJson.Parse(body, keyErrors);
 
         var errors = keyErrors.Concat(root is null && keyErrors.Any(e => e.Field == "body")
             ? [] : CreateProcessValidator.Validate(root)).ToList();

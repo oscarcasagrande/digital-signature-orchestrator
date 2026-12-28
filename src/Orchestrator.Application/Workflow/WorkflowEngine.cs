@@ -58,6 +58,13 @@ public sealed class WorkflowEngine(
         }
     }
 
+    /// <summary>
+    /// Records an unexpected failure that escaped the normal execution (e.g. a row the database refuses), applying the same bounded
+    /// retry/DLQ policy. Without it the message would be redelivered forever and starve the queue.
+    /// </summary>
+    public Task<WorkflowOutcome> FailAsync(string messageId, string operationId, string correlationId, string? causationId, Exception ex, CancellationToken ct) =>
+        HandleFailureAsync(messageId, operationId, correlationId, causationId, ex, ct);
+
     private async Task<WorkflowOutcome> ExecuteOnceAsync(string messageId, string operationId, string correlationId,
         string? causationId, CancellationToken ct)
     {
@@ -100,11 +107,11 @@ public sealed class WorkflowEngine(
         op.Attempt++;
         op.NextRetryAt = null;
         op.UpdatedAt = now;
-        if (!OperationDomains.IsAuxiliary(op.Type)) p.TransitionOperational(OperationalStatus.PROCESSING, now);
 
         Exception? failure = null;
         try
         {
+            if (!OperationDomains.IsAuxiliary(op.Type)) p.TransitionOperational(OperationalStatus.PROCESSING, now);
             await RunAsync(p, op, correlationId, causationId, ct);
         }
         catch (Exception ex) when (!ErrorClassifier.IsInfrastructure(ex) && !(ex is OperationCanceledException && ct.IsCancellationRequested))
@@ -198,7 +205,7 @@ public sealed class WorkflowEngine(
         var p = await db.Processes.FirstOrDefaultAsync(x => x.Id == op.ProcessId, ct); // null for proofing sessions
 
         var cls = ErrorClassifier.Classify(ex);
-        var reason = Truncate(ex.Message, 500);
+        var reason = Truncate(ex is DbUpdateException ? "The database rejected the data: " + ex.GetBaseException().Message : ex.Message, 500);
         op.Attempt++;
         op.ErrorClass = cls;
         op.ErrorJson = JsonSerializer.Serialize(new { message = reason, type = ex.GetType().Name, errorClass = cls.ToString() });
@@ -211,7 +218,8 @@ public sealed class WorkflowEngine(
         {
             if (p is null || p.IsTerminal || OperationDomains.IsAuxiliary(op.Type)) return; // callback failures never change the process state
             if (p.OperationalStatus == OperationalStatus.READY) p.TransitionOperational(OperationalStatus.PROCESSING, now);
-            p.TransitionOperational(to, now);
+            // Another operation may already hold the process in DLQ/MANUAL_ACTION: this failure is recorded, that state stays.
+            if (OperationalStateMachine.CanTransition(p.OperationalStatus, to)) p.TransitionOperational(to, now);
         }
 
         async Task SetDelivery(DeliveryStatus status)

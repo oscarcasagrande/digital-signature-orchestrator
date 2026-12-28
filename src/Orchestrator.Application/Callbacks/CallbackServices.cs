@@ -70,6 +70,7 @@ public sealed class CallbackEmitter(IOrchestratorDb db, EventRecorder recorder, 
     public static string? DescribeDestination(string callbackJson)
     {
         using var doc = JsonDocument.Parse(callbackJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return null; // processes created before the format was validated
         if (doc.RootElement.TryGetProperty("callbackId", out var id) && id.GetString() is { Length: > 0 } cid) return cid;
         if (doc.RootElement.TryGetProperty("url", out var u) && Uri.TryCreate(u.GetString(), UriKind.Absolute, out var uri))
             return $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}";

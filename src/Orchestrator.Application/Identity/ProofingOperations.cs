@@ -51,8 +51,7 @@ public sealed class ProofingQueries(IOrchestratorDb db)
     public async Task<PagedResult<OperationDto>> OperationsAsync(string id, int page, int pageSize, CancellationToken ct)
     {
         if (!await db.ProofingSessions.AnyAsync(x => x.Id == id, ct)) throw new NotFoundException("Proofing session");
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize <= 0 ? 50 : pageSize, 1, ProcessQueries.MaxPageSize);
+        (page, pageSize) = Paging.Normalize(page, pageSize);
         var q = db.Operations.AsNoTracking().Where(o => o.ProcessId == id);
         var total = await q.CountAsync(ct);
         var rows = await q.OrderBy(o => o.CreatedAt).ThenBy(o => o.Sequence).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
@@ -64,8 +63,7 @@ public sealed class ProofingQueries(IOrchestratorDb db)
     public async Task<PagedResult<EventDto>> EventsAsync(string id, int page, int pageSize, CancellationToken ct)
     {
         if (!await db.ProofingSessions.AnyAsync(x => x.Id == id, ct)) throw new NotFoundException("Proofing session");
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize <= 0 ? 50 : pageSize, 1, ProcessQueries.MaxPageSize);
+        (page, pageSize) = Paging.Normalize(page, pageSize);
         var q = db.Journal.AsNoTracking().Where(e => e.ProcessId == id);
         var total = await q.CountAsync(ct);
         var rows = await q.OrderBy(e => e.Seq).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);

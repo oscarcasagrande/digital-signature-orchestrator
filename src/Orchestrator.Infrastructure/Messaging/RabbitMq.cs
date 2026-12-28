@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orchestrator.Application.Abstractions;
+using Orchestrator.Application.Resilience;
 using Orchestrator.Application.Workflow;
 using Orchestrator.Domain.Entities;
 using Orchestrator.Infrastructure.Persistence;
@@ -194,9 +195,36 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
             log.LogInformation("Operation {OperationId} of {ProcessId}: {Outcome}", msg.operationId, msg.processId, outcome);
             ch.BasicAck(ea.DeliveryTag, false);
         }
+        catch (Exception ex) when (stop.IsCancellationRequested || ErrorClassifier.IsInfrastructure(ex))
+        {
+            log.LogError(ex, "Infrastructure error handling operation {OperationId}; requeueing", msg.operationId);
+            await RequeueAsync();
+        }
         catch (Exception ex)
         {
-            log.LogError(ex, "Unexpected error handling operation {OperationId}; requeueing", msg.operationId);
+            log.LogError(ex, "Unexpected error handling operation {OperationId}; recording the failure", msg.operationId);
+            try
+            {
+                using var scope = scopes.CreateScope();
+                var outcome = await scope.ServiceProvider.GetRequiredService<WorkflowEngine>().FailAsync(ea.BasicProperties.MessageId,
+                    msg.operationId, msg.correlationId ?? msg.processId, msg.causationId, ex, stop);
+                log.LogWarning("Operation {OperationId} of {ProcessId}: {Outcome}", msg.operationId, msg.processId, outcome);
+                ch.BasicAck(ea.DeliveryTag, false);
+            }
+            catch (Exception inner) when (stop.IsCancellationRequested || ErrorClassifier.IsInfrastructure(inner))
+            {
+                log.LogError(inner, "Could not record the failure of operation {OperationId}; requeueing", msg.operationId);
+                await RequeueAsync();
+            }
+            catch (Exception inner)
+            {
+                log.LogCritical(inner, "Operation {OperationId} can neither be processed nor marked as failed; message sent to the DLQ", msg.operationId);
+                try { ch.BasicNack(ea.DeliveryTag, false, false); } catch (Exception) { /* channel closed */ }
+            }
+        }
+
+        async Task RequeueAsync()
+        {
             await Task.Delay(1000, CancellationToken.None);
             try { ch.BasicNack(ea.DeliveryTag, false, true); } catch (Exception) { /* channel closed */ }
         }

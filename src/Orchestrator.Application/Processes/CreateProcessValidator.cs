@@ -46,6 +46,7 @@ public static class CreateProcessValidator
         else
         {
             if (string.IsNullOrWhiteSpace(Str(doc["fileName"]))) errors.Add(new("document.fileName", "Required"));
+            else if (Str(doc["fileName"])!.Length > 300) errors.Add(new("document.fileName", "Max length is 300"));
             if (doc["source"] is not JsonObject src) errors.Add(new("document.source", "Required"));
             else
             {
@@ -62,7 +63,9 @@ public static class CreateProcessValidator
 
         errors.AddRange(SignerPlan.Resolve(obj).Errors);
 
-        if (obj["identityProofing"] is JsonObject ip && ip["validations"] is JsonArray vals)
+        if (obj["identityProofing"] is not (null or JsonObject)) errors.Add(new("identityProofing", "Must be an object"));
+        else if (obj["identityProofing"]?["validations"] is not (null or JsonArray)) errors.Add(new("identityProofing.validations", "Must be a list"));
+        else if (obj["identityProofing"] is JsonObject ip && ip["validations"] is JsonArray vals)
             for (var i = 0; i < vals.Count; i++)
             {
                 var type = vals[i] is JsonObject vo ? Str(vo["type"]) : Str(vals[i]);
@@ -70,8 +73,11 @@ public static class CreateProcessValidator
                     errors.Add(new($"identityProofing.validations[{i}]", "Unknown capability"));
             }
 
-        if (obj["callback"] is JsonObject cb)
+        if (obj["callback"] is not (null or JsonObject)) errors.Add(new("callback", "Must be an object with url or callbackId"));
+        else if (obj["callback"] is JsonObject cb)
         {
+            foreach (var f in new[] { "url", "callbackId" })
+                if (cb[f] is not null && Str(cb[f]) is null) errors.Add(new($"callback.{f}", "Must be a string"));
             var url = Str(cb["url"]);
             var callbackId = Str(cb["callbackId"]);
             if (url is null && callbackId is null) errors.Add(new("callback", "url or callbackId required"));

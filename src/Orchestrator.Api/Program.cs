@@ -12,6 +12,10 @@ builder.Host.UseSerilog((ctx, lc) => lc.ReadFrom.Configuration(ctx.Configuration
     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {TraceId} {Message:lj}{NewLine}{Exception}"));
 
 builder.Services.AddOrchestratorCore(builder.Configuration);
+// The body limit follows the document limit (plus room for the multipart envelope), so the documented size is what clients get.
+var maxBody = builder.Configuration.GetValue("Artifacts:MaxDocumentBytes", new Orchestrator.Application.Artifacts.ArtifactOptions().MaxDocumentBytes) + 1024 * 1024;
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = maxBody);
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => o.MultipartBodyLengthLimit = maxBody);
 builder.Services.AddOrchestratorSecurity(builder.Configuration);
 builder.Services.AddOrchestratorTelemetry(builder.Configuration, "orchestrator-api", t => t.AddAspNetCoreInstrumentation(o => o.Filter = c => !c.Request.Path.StartsWithSegments("/health")));
 builder.Services.AddEndpointsApiExplorer();

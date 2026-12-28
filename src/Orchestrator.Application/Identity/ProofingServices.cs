@@ -98,9 +98,7 @@ public sealed class ProofingService(IOrchestratorDb db, ProofingCore core, Artif
         if (string.IsNullOrWhiteSpace(idempotencyKey)) errors.Add(new("Idempotency-Key", "Header is required"));
         else if (idempotencyKey.Length > 128) errors.Add(new("Idempotency-Key", "Max length is 128"));
 
-        JsonNode? root = null;
-        try { root = JsonNode.Parse(body); }
-        catch (JsonException) { errors.Add(new("body", "Invalid JSON")); }
+        var root = RequestJson.Parse(body, errors);
         ProofingRequest? request = null;
         if (!errors.Any(e => e.Field == "body"))
         {
@@ -112,6 +110,8 @@ public sealed class ProofingService(IOrchestratorDb db, ProofingCore core, Artif
 
         // Idempotency keys are per client.
         var key = "proofing:" + (caller?.ClientId is { } cid ? cid + ":" : "") + idempotencyKey;
+        if (key.Length > 128) // the prefix may push a valid key past the column size
+            key = "proofing#" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
         var hash = CreateProcessValidator.Hash(root);
         var now = clock.UtcNow;
 
@@ -168,15 +168,13 @@ public sealed class ProofingService(IOrchestratorDb db, ProofingCore core, Artif
     public async Task<EvidenceReceipt> ReceiveEvidenceAsync(string sessionId, ArtifactType[] allowedTypes, string body, string correlationId, CancellationToken ct)
     {
         var errors = new List<FieldError>();
-        JsonNode? root = null;
-        try { root = JsonNode.Parse(body); }
-        catch (JsonException) { errors.Add(new("body", "Invalid JSON")); }
+        var root = RequestJson.Parse(body, errors);
         string? typeText = null, contentType = null, content = null;
         if (root is JsonObject o)
         {
-            typeText = (o["type"] as JsonValue)?.GetValue<string>();
-            contentType = (o["contentType"] as JsonValue)?.GetValue<string>();
-            content = (o["content"] as JsonValue)?.GetValue<string>();
+            typeText = RequestJson.Str(o["type"]);
+            contentType = RequestJson.Str(o["contentType"]);
+            content = RequestJson.Str(o["content"]);
         }
         else if (errors.Count == 0) errors.Add(new("body", "Body must be a JSON object"));
 

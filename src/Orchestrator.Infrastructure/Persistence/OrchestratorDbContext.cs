@@ -5,8 +5,14 @@ using Orchestrator.Domain.StateMachines;
 
 namespace Orchestrator.Infrastructure.Persistence;
 
-public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options) : DbContext(options), IOrchestratorDb
+public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options, CallerContext? caller = null) : DbContext(options), IOrchestratorDb
 {
+    /// <summary>
+    /// Machine client of the current request (null for people and workers). Processes and proofing sessions of other clients are
+    /// invisible to every query of the request, so segregation never depends on how the URL was written.
+    /// </summary>
+    private string? OwnerFilter => caller?.ClientId;
+
     public DbSet<SignatureProcess> Processes => Set<SignatureProcess>();
     public DbSet<Signer> Signers => Set<Signer>();
     public DbSet<Operation> Operations => Set<Operation>();
@@ -31,6 +37,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         b.Entity<SignatureProcess>(e =>
         {
             e.ToTable("signature_process");
+            e.HasQueryFilter(x => OwnerFilter == null || x.ClientId == OwnerFilter);
             e.HasKey(x => x.Id);
             e.Property(x => x.BusinessStatus).HasConversion<string>().HasMaxLength(40);
             e.Property(x => x.OperationalStatus).HasConversion<string>().HasMaxLength(40);
@@ -147,6 +154,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         b.Entity<ProofingSession>(e =>
         {
             e.ToTable("proofing_session");
+            e.HasQueryFilter(x => OwnerFilter == null || x.ClientId == OwnerFilter);
             e.HasKey(x => x.Id);
             e.Property(x => x.ExternalId).HasMaxLength(200);
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
