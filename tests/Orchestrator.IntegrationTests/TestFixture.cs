@@ -20,9 +20,9 @@ namespace Orchestrator.IntegrationTests;
 /// <summary>Real PostgreSQL + RabbitMQ (Testcontainers) with the API and the worker services hosted in-process.</summary>
 public sealed class TestFixture : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder().WithImage("postgres:16-alpine").Build();
-    private readonly RabbitMqContainer _mq = new RabbitMqBuilder().WithImage("rabbitmq:3.13-alpine").Build();
-    private readonly IContainer _minio = new ContainerBuilder().WithImage("bitnamilegacy/minio:2025.5.24")
+    private readonly PostgreSqlContainer _pg = new PostgreSqlBuilder("postgres:16-alpine").Build();
+    private readonly RabbitMqContainer _mq = new RabbitMqBuilder("rabbitmq:3.13-alpine").Build();
+    private readonly IContainer _minio = new ContainerBuilder("bitnamilegacy/minio:2025.5.24")
         .WithEnvironment("MINIO_ROOT_USER", "minioadmin").WithEnvironment("MINIO_ROOT_PASSWORD", "minioadmin123")
         .WithPortBinding(9000, true)
         .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(r => r.ForPort(9000).ForPath("/minio/health/live")))
@@ -124,6 +124,7 @@ public sealed class TestFixture : IAsyncLifetime
         b.UseSetting("S3:SecretKey", "minioadmin123");
         b.UseSetting("Artifacts:MaxDocumentBytes", "1048576");
         b.UseSetting("Artifacts:LinkTtlSeconds", "3");
+        b.UseSetting("Artifacts:BlockPrivateNetworks", "false"); // the document server of the tests runs on loopback
         b.UseSetting("Artifacts:PublicBaseUrl", "http://localhost");
         b.UseSetting("FakeProvider:SignDelaySeconds", "0.5");
         b.UseSetting("Workflow:PollIntervalSeconds", "1");

@@ -99,6 +99,7 @@ public sealed class SsrfGuard(SsrfPolicy policy)
     public static bool IsPrivateOrReserved(IPAddress ip)
     {
         if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (EmbeddedIPv4(ip) is { } inner && IsPrivateOrReserved(inner)) return true;
         if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.None)) return true;
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
@@ -119,6 +120,16 @@ public sealed class SsrfGuard(SsrfPolicy policy)
                    || (b[0] & 0xFE) == 0xFC;                          // unique local fc00::/7
         }
         return true;
+    }
+
+    /// <summary>IPv4 carried inside NAT64 (64:ff9b::/96), 6to4 (2002::/16) and IPv4-compatible (::a.b.c.d) addresses.</summary>
+    private static IPAddress? EmbeddedIPv4(IPAddress ip)
+    {
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6) return null;
+        var b = ip.GetAddressBytes();
+        if (b[0] == 0x20 && b[1] == 0x02) return new IPAddress(b[2..6]);
+        var nat64 = b[0] == 0 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4..12].All(x => x == 0);
+        return nat64 || b[..12].All(x => x == 0) ? new IPAddress(b[12..16]) : null;
     }
 }
 

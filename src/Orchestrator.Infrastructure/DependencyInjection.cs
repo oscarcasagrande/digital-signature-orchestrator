@@ -67,7 +67,7 @@ public static class DependencyInjection
                 c.Timeout = TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<ArtifactOptions>>().Value.FetchTimeoutSeconds))
             .ConfigurePrimaryHttpMessageHandler(sp =>
             {
-                var block = cfg.GetValue<bool>("Artifacts:BlockPrivateNetworks");
+                var block = cfg.GetValue("Artifacts:BlockPrivateNetworks", true);
                 var guard = new SsrfGuard(new SsrfPolicy(AllowPrivateNetworks: !block, AllowHttp: true, AllowedHosts: null));
                 return block ? GuardedConnect.CreateHandler(guard, maxRedirects: 3) : new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 3 };
             });

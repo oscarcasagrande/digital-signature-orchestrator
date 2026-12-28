@@ -1,5 +1,10 @@
 name: digital-signature
 x-app-env: &app-env
+  # This file is a developer setup. In any other environment the API and the worker refuse to start with the values below.
+  ASPNETCORE_ENVIRONMENT: Development
+  DOTNET_ENVIRONMENT: Development
+  # Development only: the sample document server lives in the compose network (default: private networks are blocked).
+  Artifacts__BlockPrivateNetworks: "false"
   ConnectionStrings__Postgres: Host=postgres;Database=orchestrator;Username=orchestrator;Password=orchestrator
   S3__Endpoint: http://minio:9000
   S3__AccessKey: minioadmin

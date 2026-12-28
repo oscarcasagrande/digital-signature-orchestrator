@@ -60,7 +60,7 @@ Nenhum segredo aparece aqui. Credenciais de desenvolvimento existem no `docker-c
 
 ## 2. Projetos da solução
 
-Ferramental: .NET SDK 8.0.422 (`global.json`, `rollForward: latestFeature`); `net8.0`, `Nullable` e `ImplicitUsings` habilitados, `LangVersion 12` (`Directory.Build.props`). A solução `DigitalSignature.sln` tem 5 projetos em `src`, 2 em `tests` e 1 em `tools`; o portal não faz parte dela.
+Ferramental: .NET SDK 10.0.400 (`global.json`, `rollForward: latestFeature`); `net10.0`, `Nullable` e `ImplicitUsings` habilitados, `LangVersion latest` (`Directory.Build.props`). A solução `DigitalSignature.sln` tem 5 projetos em `src`, 2 em `tests` e 1 em `tools`; o portal não faz parte dela.
 
 | Projeto | Tipo | Referencia | Responsabilidade |
 |---|---|---|---|
@@ -72,11 +72,11 @@ Ferramental: .NET SDK 8.0.422 (`global.json`, `rollForward: latestFeature`); `ne
 | `tools/CallbackSink` | web | Application | Receptor de exemplo para callbacks (não faz parte da plataforma): `POST /hook`, `GET` e `DELETE /events`, `GET /health`. |
 | `tests/Orchestrator.UnitTests` | xUnit | Domain, Application, Infrastructure | Testes unitários (EF Core em memória, servidores locais para SSRF e providers). |
 | `tests/Orchestrator.IntegrationTests` | xUnit | Api, Infrastructure | Ponta a ponta com PostgreSQL e RabbitMQ reais por Testcontainers, JWT local e servidores falsos de DocuSign e Lacuna (`FakeVendors`). Inclui `LiveProviderTests`, que pulam sem credenciais. |
-| `portal/` | Node 20, React 18, Vite 5 | — | SPA operacional; testes com Vitest, Testing Library e jsdom. |
+| `portal/` | Node 24, React 18, Vite 8 | — | SPA operacional; testes com Vitest, Testing Library e jsdom. |
 
 Dependências: `Domain ← Application ← Infrastructure ← {Api, Worker}`; `Application ← CallbackSink`.
 
-Pacotes principais: EF Core 8 com Npgsql e convenção de nomes `snake_case`, RabbitMQ.Client 6.8, AWSSDK.S3 3.7, OpenTelemetry 1.19 (OTLP, HttpClient e ASP.NET Core), Serilog (console e OTLP), Swashbuckle 6.6, JwtBearer 8. O ambiente `portal` usa `react-router-dom` 6.
+Pacotes principais: EF Core 10 com Npgsql e convenção de nomes `snake_case`, RabbitMQ.Client 6.8, AWSSDK.S3 3.7, OpenTelemetry 1.19 (OTLP, HttpClient e ASP.NET Core), Serilog (console e OTLP), Swashbuckle 9, JwtBearer 10. O ambiente `portal` usa `react-router-dom` 7.
 
 ## 3. Modelo de dados
 
@@ -294,7 +294,7 @@ Em .NET, `__` separa níveis (`Retry__Default__MaxAttempts`). Precedência: `app
 | `Artifacts__LinkTtlSeconds` | 300 | Validade do link. |
 | `Artifacts__MaxDocumentBytes` | 52428800 | Limite de documento, artefato e upload. |
 | `Artifacts__FetchTimeoutSeconds` | 30 | Timeout da busca do documento por URL. |
-| `Artifacts__BlockPrivateNetworks` | `false` | Aplica a guarda de SSRF à busca do documento (até 3 redirecionamentos, HTTP permitido). |
+| `Artifacts__BlockPrivateNetworks` | `true` (compose: `false`) | Aplica a guarda de SSRF à busca do documento (até 3 redirecionamentos, HTTP permitido). |
 
 ### Confirmação, identidade, reconciliação e providers
 
@@ -346,7 +346,7 @@ Em desenvolvimento do portal: Vite na porta 5173, com proxy de `/v1` para a API 
 
 Ajustes de demonstração no compose: tentativas e atrasos de retry curtos, reconciliação a cada 10 s com obsolescência de 20 s, `Callbacks__AllowHttp` e `AllowPrivateNetworks` ligados, `Confirmation__ExposeSink` ligado na API, `Auth__Enabled` ligado, `Provider__Default` vindo do `.env` (padrão `Simulated`). Não há healthchecks para `api`, `worker`, `portal`, `keycloak`, `otel-collector` e `callback-sink`.
 
-**Dockerfiles** (`deploy/`): API e Worker constroem com `mcr.microsoft.com/dotnet/sdk:8.0` e executam em `aspnet:8.0` e `runtime:8.0`; o portal constrói com `node:20-alpine` e serve com `nginx:1.27-alpine`. Nenhum define usuário não-root, `HEALTHCHECK` ou fixação por digest.
+**Dockerfiles** (`deploy/`): API e Worker constroem com `mcr.microsoft.com/dotnet/sdk:10.0` e executam em `aspnet:10.0` e `runtime:10.0`, com o usuário sem privilégios da imagem (`$APP_UID`); o portal constrói com `node:24-alpine` e serve com `nginx:1.27-alpine`. Nenhum define `HEALTHCHECK` ou fixação por digest.
 
 ## 11. Identidade, coletor OpenTelemetry e proxy do portal
 
@@ -405,8 +405,8 @@ Contadores de processo são emitidos depois do `SaveChanges`, na API (criação)
 2. As DLQs são alimentadas, mas ninguém as consome; a tabela `dead_letter_entry` é a fonte operacional.
 3. Retry e polling usam `available_at` no outbox; a precisão do atraso depende do intervalo do publisher (300 ms) e do tamanho do lote.
 4. Outbox, inbox, journal, registros de idempotência e uploads não têm limpeza e crescem sem limite; a expiração da idempotência é aplicada só ao reutilizar a chave.
-5. `Artifacts__BlockPrivateNetworks` é falso por padrão: a busca do documento por URL fica sem proteção contra SSRF até ser ligado.
-6. `Confirmation__HashKey` não é sobrescrita no compose (usa o padrão de desenvolvimento).
+5. Fora de `Development`, API e Worker não iniciam com configuração insegura (`ProductionSafety`): autenticação desligada, `Audience` ausente, chave simétrica de JWT, chaves HMAC ausentes, curtas ou de demonstração, credenciais padrão de MinIO/RabbitMQ, redes internas liberadas ou `Confirmation:ExposeSink`.
+6. O Swagger só é publicado em `Development` ou com `Swagger__Enabled=true`.
 7. Sem healthchecks para `api`, `worker`, `portal`, `keycloak`, `otel-collector` e `callback-sink`; a `api` não aguarda Keycloak nem RabbitMQ (não usa o RabbitMQ).
 8. O medidor `deadletter.size` é emitido pela API e pelo Worker sob `service.name` distintos.
 9. Webhooks de provider reconciliam de forma síncrona na requisição e sem proteção contra replay.

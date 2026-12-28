@@ -593,7 +593,7 @@ O `callbackId` segue `^[A-Za-z0-9_.-]{1,100}$`. Sem `secret`, a plataforma gera 
 | Rate limit | Implementado parcialmente | 10 requisições por segundo por host de destino, em memória por instância do worker (não distribuído). |
 | Controle de egress | Planejado | A proteção está na aplicação; firewall e controle de saída de rede são infraestrutura externa. |
 
-A mesma guarda pode ser aplicada à busca do documento de origem (`Artifacts:BlockPrivateNetworks`), **desligada por padrão** (seção 54).
+A mesma guarda se aplica à busca do documento de origem (`Artifacts:BlockPrivateNetworks`), **ligada por padrão** (D-096); só o ambiente de desenvolvimento a desliga.
 
 > **Estado:** Implementado parcialmente (egress e rate limit distribuído pendentes).
 >
@@ -3225,7 +3225,7 @@ Seção acrescentada na versão 2.0. Reúne o que as decisões, as specs (suposi
 | L-19 | Limitação | TLS, criptografia em repouso, KMS, secrets manager, WAF e controle de egress são infraestrutura externa e não fazem parte do repositório. O compose usa HTTP e o realm de demonstração não exige TLS. | 37 | D-066, README |
 | L-20 | Risco | Segredos de demonstração estão no compose, no realm do Keycloak e nos padrões de código (chave de links, segredo padrão de callbacks, chave de hash de códigos); a chave de hash de códigos não é sobrescrita no compose. Devem ser substituídos em qualquer ambiente real. | 37 | D-015, D-020, README |
 | L-21 | Risco | Segredos de callbacks cadastrados ficam em texto no banco (exibidos uma vez na criação). | 8, 38 | D-034, DATA-PROTECTION |
-| L-22 | Risco | A busca do documento por URL só tem proteção contra SSRF com `Artifacts:BlockPrivateNetworks=true`; o padrão é falso. | 8, 37 | D-019, D-035 |
+| L-22 | Resolvido | A busca do documento por URL bloqueia redes internas por padrão (`Artifacts:BlockPrivateNetworks`, D-096). | 8, 37 | D-019, D-035 |
 | L-23 | Risco | Webhooks de provider não têm proteção contra replay e reconciliam de forma síncrona na requisição HTTP. | 18, 37 | Código |
 | L-24 | Limitação | Rate limit só na criação de processo (por instância, janela fixa, 429 sem `Retry-After`); limite de callbacks por host também por instância. Não há limite de número de signatários nem de tamanho do corpo; o limite de upload efetivo pode ser menor que os 50 MiB configurados (nginx do portal: 20 MB; padrões do framework: não verificado). | 8, 37, 43 | D-066 |
 | L-25 | Risco | Portal guarda token de acesso e refresh token em `sessionStorage` (exposição a XSS) e o nginx não define política de segurança de conteúdo. O logout não encerra a sessão no Keycloak. | 37 | D-069, D-091 |

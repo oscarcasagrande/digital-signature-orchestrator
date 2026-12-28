@@ -4,6 +4,7 @@ using Serilog;
 
 Orchestrator.Infrastructure.Providers.Real.DotEnv.Load(); // credentials come from environment variables / the git-ignored .env
 var builder = Host.CreateApplicationBuilder(args);
+ProductionSafety.EnsureSafe(builder.Configuration, builder.Environment.EnvironmentName, isApi: false);
 builder.Services.AddSerilog((_, lc) => lc.ReadFrom.Configuration(builder.Configuration).Enrich.FromLogContext()
     .WithOrchestratorTelemetry(builder.Configuration, "orchestrator-worker")
     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {TraceId} {Message:lj}{NewLine}{Exception}"));

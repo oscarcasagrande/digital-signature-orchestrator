@@ -444,6 +444,7 @@ public class ProviderTests(TestFixture f)
     {
         var (id, _) = await CreateWithAsync("DOCUSIGN", Signer("Ana", "ana@example.com"));
         var env = FakeVendors.DsByRef(id)!;
+        await WaitAsync(() => Task.FromResult(env.Status == "sent"), 20, "envelope sent"); // completing a draft would make the send fail
         FakeVendors.DsComplete(env.Id);
         await f.WaitForStatusAsync(id, "COMPLETED");
         var secrets = new[] { FakeVendors.DsToken, FakeVendors.ConnectKey, FakeVendors.LzApiKey, FakeVendors.LacunaSecret, "BEGIN PRIVATE KEY", FakeVendors.DsAssertions.Last() };

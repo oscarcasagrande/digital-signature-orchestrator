@@ -4,13 +4,15 @@ Plataforma de orquestração de assinaturas digitais (MVP), independente de forn
 
 ## Executar
 
-Pré-requisitos: Docker (e .NET 8 SDK para rodar os testes).
+Pré-requisitos: Docker (e .NET 10 SDK para rodar os testes).
 
 ```bash
 docker compose up -d --build      # postgres, rabbitmq, api (:8080), worker
 bash scripts/smoke-test.sh        # valida o fluxo ponta a ponta
 docker compose down               # (-v apaga os dados)
 ```
+
+> O compose é um ambiente de **desenvolvimento** (`ASPNETCORE_ENVIRONMENT=Development`). Em qualquer outro ambiente, a API e o Worker se recusam a iniciar com autenticação desligada, chaves de demonstração ou rede interna liberada; a mensagem de erro lista o que corrigir (`src/Orchestrator.Infrastructure/ProductionSafety.cs`).
 
 - API: <http://localhost:8080> (Swagger em `/swagger`, health em `/health`)
 - RabbitMQ management: <http://localhost:15672> (guest/guest)
