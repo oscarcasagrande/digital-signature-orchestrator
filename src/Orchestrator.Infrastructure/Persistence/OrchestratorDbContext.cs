@@ -52,6 +52,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Ignore(x => x.Operations); // operations also belong to proofing sessions, so there is no FK to this table
             e.HasIndex(x => x.ExternalId);
             e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => new { x.BusinessStatus, x.UpdatedAt });
         });
         b.Entity<Signer>(e =>
         {
@@ -93,11 +94,13 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.HasKey(x => x.Id);
             e.Property(x => x.PayloadJson).HasColumnType("jsonb");
             e.HasIndex(x => x.AvailableAt).HasFilter("published_at IS NULL").HasDatabaseName("ix_outbox_unpublished");
+            e.HasIndex(x => x.PublishedAt);
         });
         b.Entity<InboxMessage>(e =>
         {
             e.ToTable("inbox_message");
             e.HasKey(x => new { x.Consumer, x.MessageId });
+            e.HasIndex(x => x.ReceivedAt);
         });
         b.Entity<IdempotencyRecord>(e =>
         {

@@ -202,7 +202,7 @@ public sealed class ProcessQueries(IOrchestratorDb db, IClock clock, Microsoft.E
 }
 
 public sealed class CancelProcessHandler(IOrchestratorDb db, IProviderAdapter provider, EventRecorder recorder, IClock clock, Callbacks.CallbackEmitter callbacks,
-    ILogger<CancelProcessHandler> log)
+    Resilience.RetryPolicy retry, ILogger<CancelProcessHandler> log)
 {
     public async Task<ProcessSummary> HandleAsync(string id, string correlationId, CancellationToken ct)
     {
@@ -218,7 +218,7 @@ public sealed class CancelProcessHandler(IOrchestratorDb db, IProviderAdapter pr
             {
                 p.TransitionBusiness(BusinessStatus.CANCELLED, now);
                 if (p.OperationalStatus != OperationalStatus.READY) p.OperationalStatus = OperationalStatus.READY;
-                var pending = await db.Operations.Where(o => o.ProcessId == id && o.Type != OperationType.CALLBACK_SEND && (o.Status == OperationStatus.NOT_STARTED || o.Status == OperationStatus.RETRY_PENDING)).ToListAsync(ct);
+                var pending = await db.Operations.Where(o => o.ProcessId == id && o.Type != OperationType.CALLBACK_SEND && o.Type != OperationType.PROVIDER_CANCEL && (o.Status == OperationStatus.NOT_STARTED || o.Status == OperationStatus.RETRY_PENDING)).ToListAsync(ct);
                 foreach (var o in pending) { o.Status = OperationStatus.CANCELLED; o.UpdatedAt = now; }
                 var cancelEvent = recorder.Journal(id, "PROCESS_CANCELLED", recorder.Api.Type, recorder.Api.Id, correlationId, null, new { cancelledOperations = pending.Count });
                 await callbacks.EmitAsync(p, BusinessStatus.CANCELLED, correlationId, cancelEvent.Id, ct);
@@ -226,8 +226,19 @@ public sealed class CancelProcessHandler(IOrchestratorDb db, IProviderAdapter pr
             }
             catch (DbUpdateConcurrencyException) when (attempt < 5) { continue; }
 
-            try { await provider.CancelAsync(id, ct); }
-            catch (Exception ex) { log.LogWarning(ex, "Provider cancel failed for process {ProcessId} (process stays cancelled)", id); }
+            try
+            {
+                await provider.CancelAsync(id, ct);
+                await db.SaveChangesAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                // The signers could still sign at the provider: keep trying in the background, with the usual retry/DLQ policy.
+                log.LogWarning(ex, "Provider cancel failed for process {ProcessId}; scheduled for retry", id);
+                db.ChangeTracker.Clear();
+                await Workflow.ProviderCancellation.ScheduleAsync(db, recorder, retry, id, correlationId, null, clock.UtcNow, CancellationToken.None);
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
             return Summary(p);
         }
     }

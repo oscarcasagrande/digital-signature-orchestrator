@@ -50,6 +50,9 @@ public interface IProviderAdapter
     /// </summary>
     Task<bool> SupportsPerSignerReleaseAsync(string externalReference, CancellationToken ct);
     Task<ProviderStatusResult> GetStatusAsync(string externalReference, CancellationToken ct);
+    /// <summary>Minimum time between status queries of one process, by provider code (vendors penalize excessive polling); empty when unlimited.</summary>
+    IReadOnlyDictionary<string, TimeSpan> MinPollIntervals => System.Collections.ObjectModel.ReadOnlyDictionary<string, TimeSpan>.Empty;
+    /// <summary>Cancels at the provider. Idempotent; the caller saves the changes.</summary>
     Task CancelAsync(string externalReference, CancellationToken ct);
     Task<ProviderFile> DownloadSignedDocumentAsync(string externalReference, byte[] originalContent, string originalContentType, CancellationToken ct);
     Task<ProviderFile> DownloadEvidenceAsync(string externalReference, CancellationToken ct);

@@ -29,6 +29,7 @@ public sealed class WorkflowEngine(
 {
     public const string Consumer = "provider-worker";
     private const string Actor = "WORKER";
+    private TimeSpan? _reschedule; // set by a handler that wants to run again instead of completing
 
     public async Task<WorkflowOutcome> ExecuteAsync(string messageId, string operationId, string correlationId,
         string? causationId, CancellationToken ct)
@@ -90,14 +91,17 @@ public sealed class WorkflowEngine(
         var p = await db.Processes.Include(x => x.Signers).FirstAsync(x => x.Id == op.ProcessId, ct);
 
         // Only pending work executes; anything else is a stale or duplicate delivery.
-        if (op.Status is not (OperationStatus.NOT_STARTED or OperationStatus.RETRY_PENDING))
+        var stale = op.Type == OperationType.PROVIDER_STATUS_CHECK && PollState.Of(op).MessageId is { } expected && expected != messageId;
+        if (stale || op.Status is not (OperationStatus.NOT_STARTED or OperationStatus.RETRY_PENDING))
         {
+            await CancelLateSendAsync(p, op, correlationId, causationId, now, ct);
             await db.SaveChangesAsync(ct);
             return WorkflowOutcome.Ignored;
         }
 
-        if (p.IsTerminal && op.Type != OperationType.CALLBACK_SEND) // callbacks are independent of the process state
+        if (p.IsTerminal && !OperationDomains.RunsAfterEnd(op.Type))
         {
+            await CancelLateSendAsync(p, op, correlationId, causationId, now, ct);
             op.Status = OperationStatus.CANCELLED;
             op.UpdatedAt = now;
             await db.SaveChangesAsync(ct);
@@ -109,6 +113,7 @@ public sealed class WorkflowEngine(
         op.UpdatedAt = now;
 
         Exception? failure = null;
+        _reschedule = null;
         try
         {
             if (!OperationDomains.IsAuxiliary(op.Type)) p.TransitionOperational(OperationalStatus.PROCESSING, now);
@@ -124,6 +129,14 @@ public sealed class WorkflowEngine(
             op.Status = OperationStatus.COMPLETED;
             op.ErrorClass = null;
             op.UpdatedAt = clock.UtcNow;
+            if (_reschedule is { } again)
+            {
+                op.Status = OperationStatus.NOT_STARTED;
+                op.Attempt = 0;
+                op.ErrorJson = null;
+                op.NextRetryAt = op.UpdatedAt + again;
+                recorder.EnqueueOperation(op, correlationId, causationId, op.NextRetryAt.Value);
+            }
             if (!OperationDomains.IsAuxiliary(op.Type) && p.OperationalStatus == OperationalStatus.PROCESSING) p.TransitionOperational(OperationalStatus.READY, clock.UtcNow);
             await db.SaveChangesAsync(ct);
             return WorkflowOutcome.Executed;
@@ -131,6 +144,24 @@ public sealed class WorkflowEngine(
 
         log.LogWarning(failure, "Operation {OperationId} ({Type}) failed on attempt {Attempt}", op.Id, op.Type, op.Attempt);
         return await HandleFailureAsync(messageId, operationId, correlationId, causationId, failure, ct);
+    }
+
+    /// <summary>
+    /// The process ended (cancelled, expired...) while the document was being sent: the cancellation may have reached the provider before
+    /// the document did, so the signers would still be able to sign it. Cancel again, now that the send is over.
+    /// </summary>
+    private async Task CancelLateSendAsync(SignatureProcess p, Operation op, string corr, string? cause, DateTime now, CancellationToken ct)
+    {
+        if (p.BusinessStatus is not (BusinessStatus.CANCELLED or BusinessStatus.EXPIRED or BusinessStatus.REJECTED)) return;
+        var sends = op.Type == OperationType.PROVIDER_SEND_DOCUMENT
+                    || op.Type == OperationType.PROVIDER_STATUS_CHECK && Confirmation.SignerAdvancer.IsGated(p.Signers) && !await provider.SupportsPerSignerReleaseAsync(p.Id, ct);
+        if (sends) await ProviderCancellation.ScheduleAsync(db, recorder, retry, p.Id, corr, cause, now, ct);
+    }
+
+    private async Task<TimeSpan> ProviderFloorAsync(string processId, CancellationToken ct)
+    {
+        var code = await db.ProviderProcesses.AsNoTracking().Where(x => x.ProcessId == processId).Select(x => x.ProviderCode).FirstOrDefaultAsync(ct);
+        return code is not null && provider.MinPollIntervals.TryGetValue(code, out var floor) ? floor : TimeSpan.Zero;
     }
 
     /// <summary>
@@ -316,7 +347,6 @@ public sealed class WorkflowEngine(
             recorder.EnqueueOperation(next, corr, last == "" ? null : last, now + (delay ?? TimeSpan.Zero));
         }
 
-        var poll = TimeSpan.FromSeconds(options.Value.PollIntervalSeconds);
         var fileName = FileNameOf(p);
 
         switch (op.Type)
@@ -374,7 +404,7 @@ public sealed class WorkflowEngine(
                 Move(BusinessStatus.SIGNATURE_IN_PROGRESS);
                 last = await advancer.AdvanceAsync(p, corr, last == "" ? null : last, ct) ?? last;
                 await Notify(BusinessStatus.SIGNATURE_IN_PROGRESS);
-                await Next(OperationType.PROVIDER_STATUS_CHECK, poll);
+                await Next(OperationType.PROVIDER_STATUS_CHECK, PollState.Delay(0, options.Value, await ProviderFloorAsync(p.Id, ct)));
                 break;
             }
 
@@ -418,7 +448,12 @@ public sealed class WorkflowEngine(
                             && p.BusinessStatus == BusinessStatus.SIGNATURE_IN_PROGRESS)
                         { Move(BusinessStatus.PARTIALLY_SIGNED); await Notify(BusinessStatus.PARTIALLY_SIGNED); }
                         last = await advancer.AdvanceAsync(p, corr, last == "" ? null : last, ct) ?? last;
-                        await Next(OperationType.PROVIDER_STATUS_CHECK, poll);
+                        // The same operation runs again later: fast while things move, slower while nothing changes.
+                        var state = PollState.Of(op);
+                        var progress = p.Signers.Count(s => s.Signed) + p.Signers.Count(s => s.ReleasedAt is not null);
+                        state = state with { Polls = progress == state.Progress ? state.Polls + 1 : 0, Progress = progress };
+                        state.SaveTo(op);
+                        _reschedule = PollState.Delay(state.Polls, options.Value, await ProviderFloorAsync(p.Id, ct));
                         break;
                 }
                 break;
@@ -456,6 +491,11 @@ public sealed class WorkflowEngine(
 
             case OperationType.CONFIRMATION_SEND:
                 last = await confirmations.SendAsync(op, corr, last == "" ? null : last, ct) ?? last;
+                break;
+
+            case OperationType.PROVIDER_CANCEL:
+                await provider.CancelAsync(p.Id, ct);
+                last = J("PROVIDER_CANCELLED", "PROVIDER", provider.Code).Id;
                 break;
 
             case OperationType.CALLBACK_SEND:

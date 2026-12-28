@@ -23,6 +23,7 @@ public sealed class RabbitMqOptions
     public string User { get; set; } = "guest";
     public string Password { get; set; } = "guest";
     public string VirtualHost { get; set; } = "/";
+    /// <summary>Messages each queue consumer handles at the same time (different processes; the messages of one process stay in order).</summary>
     public int Prefetch { get; set; } = 10;
     public int OutboxBatchSize { get; set; } = 50;
     public int OutboxPollMs { get; set; } = 300;
@@ -107,38 +108,92 @@ public sealed class OutboxPublisher(IServiceScopeFactory scopes, IOptions<Rabbit
             .ToListAsync(ct);
         if (rows.Count == 0) return 0;
 
+        var sent = 0;
         foreach (var row in rows)
         {
-            var props = ch.CreateBasicProperties();
-            props.MessageId = row.Id;
-            props.Type = row.Type;
-            props.Persistent = true;
-            props.ContentType = "application/json";
-            using var doc = JsonDocument.Parse(row.PayloadJson);
-            if (doc.RootElement.TryGetProperty("correlationId", out var c) && c.GetString() is { } corr) props.CorrelationId = corr;
-            props.Headers = new Dictionary<string, object>();
-            if (doc.RootElement.TryGetProperty("traceparent", out var tp) && tp.GetString() is { Length: > 0 } trace)
-                props.Headers["traceparent"] = trace;
-            if (doc.RootElement.TryGetProperty("causationId", out var ca) && ca.GetString() is { } cause)
-                props.Headers["causationId"] = cause;
-
-            ch.BasicPublish(Topology.ExchangeFor(row.Queue), row.Queue, props, Encoding.UTF8.GetBytes(row.PayloadJson));
-            ch.WaitForConfirmsOrDie(TimeSpan.FromSeconds(10));
-            row.PublishedAt = DateTime.UtcNow;
             row.Attempts++;
+            try { Publish(ch, row); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException && ch.IsOpen)
+            {
+                // One unreadable row must not hold back every other message.
+                log.LogError(ex, "Outbox row {OutboxId} cannot be published; trying again in 5 minutes", row.Id);
+                row.AvailableAt = DateTime.UtcNow.AddMinutes(5);
+                continue;
+            }
+            row.PublishedAt = DateTime.UtcNow;
+            sent++;
         }
+        // One confirmation for the batch. If it fails nothing is marked and the batch is published again: consumers discard duplicates.
+        if (sent > 0) ch.WaitForConfirmsOrDie(TimeSpan.FromSeconds(10));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return rows.Count;
+    }
+
+    private static void Publish(IModel ch, OutboxEvent row)
+    {
+        var props = ch.CreateBasicProperties();
+        props.MessageId = row.Id;
+        props.Type = row.Type;
+        props.Persistent = true;
+        props.ContentType = "application/json";
+        using var doc = JsonDocument.Parse(row.PayloadJson);
+        if (doc.RootElement.TryGetProperty("correlationId", out var c) && c.GetString() is { } corr) props.CorrelationId = corr;
+        props.Headers = new Dictionary<string, object>();
+        if (doc.RootElement.TryGetProperty("traceparent", out var tp) && tp.GetString() is { Length: > 0 } trace)
+            props.Headers["traceparent"] = trace;
+        if (doc.RootElement.TryGetProperty("causationId", out var ca) && ca.GetString() is { } cause)
+            props.Headers["causationId"] = cause;
+
+        ch.BasicPublish(Topology.ExchangeFor(row.Queue), row.Queue, props, Encoding.UTF8.GetBytes(row.PayloadJson));
     }
 }
 
 public sealed record OperationMessage(string processId, string operationId, string? correlationId, string? causationId, string? traceparent = null);
 
-/// <summary>Consumes operation commands; duplicates are discarded by the inbox inside the workflow engine.</summary>
+/// <summary>
+/// Consumes operation commands; duplicates are discarded by the inbox inside the workflow engine. Up to Prefetch messages run in
+/// parallel, so one slow download does not hold the others; messages of the same process run one after the other, in arrival order.
+/// </summary>
 public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes, IOptions<RabbitMqOptions> options, ILogger<OperationConsumer> log)
     : BackgroundService
 {
+    private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(10);
+    private readonly Dictionary<string, Task> _tails = new(); // last task of each process being handled
+
+    private void Dispatch(string key, Func<Task> work)
+    {
+        lock (_tails)
+        {
+            var task = RunAfter(_tails.GetValueOrDefault(key, Task.CompletedTask), work);
+            _tails[key] = task;
+            task.ContinueWith(_ => { lock (_tails) if (_tails.TryGetValue(key, out var last) && last == task) _tails.Remove(key); }, TaskScheduler.Default);
+        }
+    }
+
+    private async Task RunAfter(Task previous, Func<Task> work)
+    {
+        await Task.Yield();
+        await previous;
+        try { await work(); }
+        catch (Exception ex) { log.LogError(ex, "Unhandled error in the consumer of {Queue}", queue); } // never break the chain
+    }
+
+    private async Task DrainAsync()
+    {
+        Task[] running;
+        lock (_tails) running = [.. _tails.Values];
+        try { await Task.WhenAll(running).WaitAsync(DrainTimeout); }
+        catch (TimeoutException) { log.LogWarning("{Count} operation(s) of {Queue} still running; their messages will be redelivered", running.Length, queue); }
+    }
+
+    /// <summary>A channel is not thread-safe, and a lost one only means the message comes again (the inbox discards it).</summary>
+    private void Settle(IModel ch, Action<IModel> action)
+    {
+        try { lock (ch) action(ch); }
+        catch (Exception ex) { log.LogWarning("Could not acknowledge a message of {Queue} ({Reason}); it will be redelivered", queue, ex.Message); }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stop)
     {
         await WaitForSchemaAsync(stop);
@@ -149,15 +204,18 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
                 using var conn = options.Value.CreateFactory().CreateConnection("operation-consumer-" + queue);
                 using var ch = conn.CreateModel();
                 Topology.Declare(ch);
-                ch.BasicQos(0, (ushort)options.Value.Prefetch, false);
+                ch.BasicQos(0, (ushort)Math.Clamp(options.Value.Prefetch, 1, 200), false);
                 var consumer = new AsyncEventingBasicConsumer(ch);
-                consumer.Received += (_, ea) => HandleAsync(ch, ea, stop);
+                consumer.Received += (_, ea) => { Receive(ch, ea, stop); return Task.CompletedTask; };
                 ch.BasicConsume(queue, autoAck: false, consumer);
                 log.LogInformation("Operation consumer connected to {Queue}", queue);
                 var closed = new TaskCompletionSource();
                 conn.ConnectionShutdown += (_, _) => closed.TrySetResult();
+                ch.ModelShutdown += (_, _) => closed.TrySetResult(); // the broker can close the channel alone
+                consumer.ConsumerCancelled += (_, _) => { closed.TrySetResult(); return Task.CompletedTask; }; // e.g. the queue was deleted
                 using var reg = stop.Register(() => closed.TrySetResult());
                 await closed.Task;
+                await DrainAsync();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -167,8 +225,9 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
         }
     }
 
-    private async Task HandleAsync(IModel ch, BasicDeliverEventArgs ea, CancellationToken stop)
+    private void Receive(IModel ch, BasicDeliverEventArgs ea, CancellationToken stop)
     {
+        // The body buffer is only valid during this call: everything needed later is read here.
         OperationMessage? msg;
         try { msg = JsonSerializer.Deserialize<OperationMessage>(ea.Body.Span); }
         catch (JsonException) { msg = null; }
@@ -176,10 +235,14 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
         if (msg is null || string.IsNullOrEmpty(msg.operationId) || string.IsNullOrEmpty(ea.BasicProperties.MessageId))
         {
             log.LogError("Malformed message rejected to DLQ");
-            ch.BasicNack(ea.DeliveryTag, false, false);
+            Settle(ch, c => c.BasicNack(ea.DeliveryTag, false, false));
             return;
         }
+        Dispatch(msg.processId ?? msg.operationId, () => HandleAsync(ch, ea, msg, stop));
+    }
 
+    private async Task HandleAsync(IModel ch, BasicDeliverEventArgs ea, OperationMessage msg, CancellationToken stop)
+    {
         var parent = msg.traceparent;
         if (string.IsNullOrEmpty(parent) && ea.BasicProperties.Headers?.TryGetValue("traceparent", out var h) == true && h is byte[] raw)
             parent = Encoding.UTF8.GetString(raw);
@@ -193,7 +256,7 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
             var outcome = await engine.ExecuteAsync(ea.BasicProperties.MessageId, msg.operationId,
                 msg.correlationId ?? msg.processId, msg.causationId, stop);
             log.LogInformation("Operation {OperationId} of {ProcessId}: {Outcome}", msg.operationId, msg.processId, outcome);
-            ch.BasicAck(ea.DeliveryTag, false);
+            Settle(ch, c => c.BasicAck(ea.DeliveryTag, false));
         }
         catch (Exception ex) when (stop.IsCancellationRequested || ErrorClassifier.IsInfrastructure(ex))
         {
@@ -209,7 +272,7 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
                 var outcome = await scope.ServiceProvider.GetRequiredService<WorkflowEngine>().FailAsync(ea.BasicProperties.MessageId,
                     msg.operationId, msg.correlationId ?? msg.processId, msg.causationId, ex, stop);
                 log.LogWarning("Operation {OperationId} of {ProcessId}: {Outcome}", msg.operationId, msg.processId, outcome);
-                ch.BasicAck(ea.DeliveryTag, false);
+                Settle(ch, c => c.BasicAck(ea.DeliveryTag, false));
             }
             catch (Exception inner) when (stop.IsCancellationRequested || ErrorClassifier.IsInfrastructure(inner))
             {
@@ -219,14 +282,14 @@ public sealed class OperationConsumer(string queue, IServiceScopeFactory scopes,
             catch (Exception inner)
             {
                 log.LogCritical(inner, "Operation {OperationId} can neither be processed nor marked as failed; message sent to the DLQ", msg.operationId);
-                try { ch.BasicNack(ea.DeliveryTag, false, false); } catch (Exception) { /* channel closed */ }
+                Settle(ch, c => c.BasicNack(ea.DeliveryTag, false, false));
             }
         }
 
         async Task RequeueAsync()
         {
             await Task.Delay(1000, CancellationToken.None);
-            try { ch.BasicNack(ea.DeliveryTag, false, true); } catch (Exception) { /* channel closed */ }
+            Settle(ch, c => c.BasicNack(ea.DeliveryTag, false, true));
         }
     }
 

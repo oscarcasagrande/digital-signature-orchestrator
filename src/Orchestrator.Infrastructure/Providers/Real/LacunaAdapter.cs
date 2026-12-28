@@ -175,14 +175,17 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         var pp = await db.ProviderProcesses.FirstOrDefaultAsync(x => x.ExternalReference == externalReference, ct);
         if (pp is null) return;
         var meta = ReadMeta(pp);
-        if (meta.DocumentId is not null && pp.NormalizedStatus is not (ProviderStatuses.Signed or ProviderStatuses.Cancelled))
+        if (pp.NormalizedStatus == ProviderStatuses.Signed || meta.DocumentId is not null && pp.NormalizedStatus == ProviderStatuses.Cancelled) return;
+        // No id recorded does not mean no document: a send running at the same time may have created it.
+        if ((meta.DocumentId ?? await FindByReferenceAsync(externalReference, ct)) is { } documentId)
         {
-            using var _ = await CallAsync(HttpMethod.Post, $"/api/documents/{meta.DocumentId}/cancellation",
+            using var _ = await CallAsync(HttpMethod.Post, $"/api/documents/{documentId}/cancellation",
                 "Lacuna cancel document", ProviderHttp.Json("""{"reason":"Cancelled by the orchestrator"}"""), ct);
+            pp.ProviderProcessId = documentId;
+            pp.MetadataJson = JsonSerializer.Serialize(meta with { DocumentId = documentId });
         }
         pp.NormalizedStatus = ProviderStatuses.Cancelled;
         pp.UpdatedAt = clock.UtcNow;
-        await db.SaveChangesAsync(ct);
     }
 
     public async Task<ProviderFile> DownloadSignedDocumentAsync(string externalReference, byte[] originalContent, string originalContentType, CancellationToken ct)

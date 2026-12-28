@@ -56,10 +56,13 @@ public sealed class ReconciliationWorker(IServiceScopeFactory scopes, IOptions<R
                         id, result.InternalStatus, result.ResultingStatus, result.ProviderStatus);
                 }
             }
+            catch (Exception ex) when (ex is Orchestrator.Application.Processes.ConflictException or Orchestrator.Application.Processes.NotFoundException)
+            {
+                log.LogDebug(ex, "Process {ProcessId} finished before it was reconciled", id);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Terminal or vanished processes and transient infrastructure errors: try again in the next cycle.
-                log.LogDebug(ex, "Reconciliation skipped for process {ProcessId}", id);
+                log.LogWarning(ex, "Reconciliation skipped for process {ProcessId}", id);
             }
         }
         return corrected;

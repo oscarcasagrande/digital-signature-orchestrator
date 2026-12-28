@@ -75,12 +75,15 @@ public static class ProviderCodes
 public sealed record DocuSignOptions(string? IntegrationKey, string? UserId, string? AccountId, string? PrivateKeyPem, string BaseUri,
     string AuthServer, string? ConnectHmacKey)
 {
+    /// <summary>DocuSign allows one status request per envelope every 15 minutes; Connect webhooks bring the news in between.</summary>
+    public int MinPollSeconds { get; init; } = 900;
     public const string DefaultBaseUri = "https://demo.docusign.net/restapi";
     public const string DefaultAuthServer = "account-d.docusign.com";
 
     public static DocuSignOptions From(IConfiguration c) => new(
         Clean(c["DOCUSIGN_INTEGRATION_KEY"]), Clean(c["DOCUSIGN_USER_ID"]), Clean(c["DOCUSIGN_ACCOUNT_ID"]), ReadKey(c),
-        RestBase(Clean(c["DOCUSIGN_BASE_URI"]) ?? DefaultBaseUri), Clean(c["DOCUSIGN_AUTH_SERVER"]) ?? DefaultAuthServer, Clean(c["DOCUSIGN_CONNECT_HMAC_KEY"]));
+        RestBase(Clean(c["DOCUSIGN_BASE_URI"]) ?? DefaultBaseUri), Clean(c["DOCUSIGN_AUTH_SERVER"]) ?? DefaultAuthServer, Clean(c["DOCUSIGN_CONNECT_HMAC_KEY"]))
+        { MinPollSeconds = c.GetValue("DOCUSIGN_MIN_POLL_SECONDS", 900) };
 
     public IReadOnlyList<string> Missing() => new[]
     {
@@ -104,11 +107,12 @@ public sealed record DocuSignOptions(string? IntegrationKey, string? UserId, str
 
 public sealed record LacunaOptions(string? ApiKey, string BaseUri, string? WebhookSecret)
 {
+    public int MinPollSeconds { get; init; } = 60;
     public const string DefaultBaseUri = "https://signer-lac.azurewebsites.net";
 
     public static LacunaOptions From(IConfiguration c) => new(
         DocuSignOptions.Clean(c["LACUNA_API_KEY"]), (DocuSignOptions.Clean(c["LACUNA_BASE_URI"]) ?? DefaultBaseUri).TrimEnd('/'),
-        DocuSignOptions.Clean(c["LACUNA_WEBHOOK_SECRET"]));
+        DocuSignOptions.Clean(c["LACUNA_WEBHOOK_SECRET"])) { MinPollSeconds = c.GetValue("LACUNA_MIN_POLL_SECONDS", 60) };
 
     public IReadOnlyList<string> Missing() => string.IsNullOrWhiteSpace(ApiKey) ? ["LACUNA_API_KEY"] : [];
 }

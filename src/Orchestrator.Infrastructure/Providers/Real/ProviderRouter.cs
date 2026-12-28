@@ -15,6 +15,12 @@ public sealed class ProviderRouter(IServiceProvider services, IOrchestratorDb db
     private string _last = selection.Default;
     public string Code => _last;
 
+    public IReadOnlyDictionary<string, TimeSpan> MinPollIntervals { get; } = new Dictionary<string, TimeSpan>
+    {
+        [ProviderCodes.DocuSign] = TimeSpan.FromSeconds(services.GetRequiredService<DocuSignOptions>().MinPollSeconds),
+        [ProviderCodes.Lacuna] = TimeSpan.FromSeconds(services.GetRequiredService<LacunaOptions>().MinPollSeconds)
+    };
+
     private IProviderAdapter Resolve(string code)
     {
         _last = code;

@@ -220,14 +220,12 @@ public sealed class DocuSignAdapter(IOrchestratorDb db, IHttpClientFactory http,
         if (status is "created" or "completed" or "voided" or "declined") // drafts were never sent; finished envelopes cannot be voided
         {
             pp.NormalizedStatus = status == "created" ? ProviderStatuses.Cancelled : pp.NormalizedStatus;
-            await db.SaveChangesAsync(ct);
             return;
         }
         using var _ = await CallAsync(HttpMethod.Put, $"/envelopes/{pp.ProviderProcessId}", "DocuSign void envelope",
             ProviderHttp.Json("""{"status":"voided","voidedReason":"Cancelled by the orchestrator"}"""), ct);
         pp.NormalizedStatus = ProviderStatuses.Cancelled;
         pp.UpdatedAt = clock.UtcNow;
-        await db.SaveChangesAsync(ct);
     }
 
     public async Task<ProviderFile> DownloadSignedDocumentAsync(string externalReference, byte[] originalContent, string originalContentType, CancellationToken ct)

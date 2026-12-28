@@ -23,6 +23,7 @@ x-app-env: &app-env
   # Reconciliation: short schedule for local demos (defaults: every 60 s, stale after 120 s).
   Reconciliation__IntervalSeconds: "10"
   Reconciliation__StaleAfterSeconds: "20"
+  Workflow__MaxPollIntervalSeconds: "5"
   Retry__Default__MaxAttempts: "4"
   Retry__Default__DelaysSeconds__0: "0"
   Retry__Default__DelaysSeconds__1: "1"

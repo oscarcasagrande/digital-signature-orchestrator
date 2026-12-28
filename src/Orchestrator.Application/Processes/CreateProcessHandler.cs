@@ -157,5 +157,7 @@ public sealed class CreateProcessHandler(
 /// <summary>Workflow knobs shared by create and engine (bound from configuration section "Workflow").</summary>
 public sealed class WorkflowOptions
 {
-    public int PollIntervalSeconds { get; set; } = 2;
+    /// <summary>First interval between provider status checks; it grows while nothing changes.</summary>
+    public double PollIntervalSeconds { get; set; } = 2;
+    public double MaxPollIntervalSeconds { get; set; } = 300;
 }

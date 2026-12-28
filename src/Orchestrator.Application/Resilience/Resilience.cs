@@ -122,7 +122,7 @@ public static class OperationDomains
         OperationType.DOCUMENT_DOWNLOAD or OperationType.DOCUMENT_STORE
             or OperationType.SIGNED_DOCUMENT_DOWNLOAD or OperationType.SIGNED_DOCUMENT_STORE => Artifact,
         OperationType.PROVIDER_CREATE_PROCESS or OperationType.PROVIDER_SEND_DOCUMENT
-            or OperationType.PROVIDER_STATUS_CHECK => SignatureProvider,
+            or OperationType.PROVIDER_STATUS_CHECK or OperationType.PROVIDER_CANCEL => SignatureProvider,
         OperationType.IDENTITY_VALIDATION => IdentityProofing,
         OperationType.CONFIRMATION_SEND or OperationType.CONFIRMATION_VERIFY => Notification,
         OperationType.CALLBACK_SEND or OperationType.OUTPUT_DELIVERY => Callback,
@@ -132,7 +132,10 @@ public static class OperationDomains
     public static string QueueFor(OperationType type) => DomainOf(type);
 
     /// <summary>Auxiliary operations never change the operational state of the process (they run beside the main flow).</summary>
-    public static bool IsAuxiliary(OperationType type) => type is OperationType.CALLBACK_SEND or OperationType.CONFIRMATION_SEND;
+    public static bool IsAuxiliary(OperationType type) => type is OperationType.CALLBACK_SEND or OperationType.CONFIRMATION_SEND or OperationType.PROVIDER_CANCEL;
+
+    /// <summary>Operations that still run after the process reached a final state.</summary>
+    public static bool RunsAfterEnd(OperationType type) => type is OperationType.CALLBACK_SEND or OperationType.PROVIDER_CANCEL;
     public static string DlqFor(string domain) => domain + "-dlq";
 }
 

@@ -17,7 +17,7 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.31")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -454,6 +454,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                     b.HasKey("Consumer", "MessageId")
                         .HasName("pk_inbox_message");
 
+                    b.HasIndex("ReceivedAt")
+                        .HasDatabaseName("ix_inbox_message_received_at");
+
                     b.ToTable("inbox_message", (string)null);
                 });
 
@@ -686,6 +689,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                     b.HasIndex("AvailableAt")
                         .HasDatabaseName("ix_outbox_unpublished")
                         .HasFilter("published_at IS NULL");
+
+                    b.HasIndex("PublishedAt")
+                        .HasDatabaseName("ix_outbox_event_published_at");
 
                     b.ToTable("outbox_event", (string)null);
                 });
@@ -947,6 +953,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ExternalId")
                         .HasDatabaseName("ix_signature_process_external_id");
+
+                    b.HasIndex("BusinessStatus", "UpdatedAt")
+                        .HasDatabaseName("ix_signature_process_business_status_updated_at");
 
                     b.ToTable("signature_process", (string)null);
                 });

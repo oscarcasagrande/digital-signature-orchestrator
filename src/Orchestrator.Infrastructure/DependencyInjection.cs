@@ -101,6 +101,8 @@ public static class DependencyInjection
         s.AddScoped<Orchestrator.Application.Confirmation.ConfirmationService>();
         s.AddScoped<Orchestrator.Application.Confirmation.SignerAdvancer>();
         s.AddScoped<DocumentUploadService>();
+        s.Configure<RetentionOptions>(cfg.GetSection("Retention"));
+        s.AddScoped<DataRetentionCleaner>();
         return s;
     }
 }

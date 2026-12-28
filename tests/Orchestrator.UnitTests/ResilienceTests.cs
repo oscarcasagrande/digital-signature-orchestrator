@@ -152,6 +152,7 @@ public class OperationDomainsTests
     [InlineData(OperationType.PROVIDER_CREATE_PROCESS, "signature-provider")]
     [InlineData(OperationType.PROVIDER_SEND_DOCUMENT, "signature-provider")]
     [InlineData(OperationType.PROVIDER_STATUS_CHECK, "signature-provider")]
+    [InlineData(OperationType.PROVIDER_CANCEL, "signature-provider")]
     [InlineData(OperationType.IDENTITY_VALIDATION, "identity-proofing")]
     [InlineData(OperationType.CALLBACK_SEND, "callback")]
     [InlineData(OperationType.OUTPUT_DELIVERY, "callback")]

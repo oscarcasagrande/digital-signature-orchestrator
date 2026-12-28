@@ -58,6 +58,8 @@ public static class FakeVendors
 
     public static readonly ConcurrentDictionary<string, byte[]> Uploads = new();
     public static readonly ConcurrentDictionary<string, LzDocument> Documents = new();
+    /// <summary>Makes the creation of the document of one process slow, to cancel it half way.</summary>
+    public static readonly ConcurrentDictionary<string, int> LzCreateDelayMs = new();
     public static LzDocument? LzByRef(string reference) => Documents.Values.FirstOrDefault(d => d.Description == "orchestrator:" + reference);
     public static void LzComplete(string id)
     {
@@ -201,6 +203,7 @@ public static class FakeVendors
         {
             if (Injected("lz:create") is { } f) return f;
             var body = JsonNode.Parse(await new StreamReader(r.Body).ReadToEndAsync())!;
+            if (LzCreateDelayMs.TryGetValue(body["description"]!.GetValue<string>(), out var delay)) await Task.Delay(delay);
             var uploadId = body["files"]![0]!["id"]!.GetValue<string>();
             if (!Uploads.TryGetValue(uploadId, out var content)) return Results.BadRequest(new { error = "unknown upload" });
             var d = new LzDocument
@@ -230,6 +233,7 @@ public static class FakeVendors
 
         lz.MapPost("/documents/{id}/cancellation", async (string id, HttpRequest r) =>
         {
+            if (Injected("lz:cancel") is { } f) return f;
             if (!Documents.TryGetValue(id, out var d)) return Results.NotFound();
             d.Status = "Canceled";
             d.CancelReason = JsonNode.Parse(await new StreamReader(r.Body).ReadToEndAsync())?["reason"]?.GetValue<string>() ?? "";

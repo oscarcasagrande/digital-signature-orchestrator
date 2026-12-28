@@ -50,9 +50,15 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
     {
         var cutoff = clock.UtcNow.AddSeconds(-Math.Max(0, options.Value.StaleAfterSeconds));
         var window = Window;
-        return await db.Processes.AsNoTracking()
+        var query = db.Processes.AsNoTracking()
             .Where(p => window.Contains(p.BusinessStatus) && (p.LastReconciledAt ?? p.UpdatedAt) < cutoff
-                        && db.ProviderProcesses.Any(pp => pp.ProcessId == p.Id))
+                        && db.ProviderProcesses.Any(pp => pp.ProcessId == p.Id));
+        foreach (var (code, floor) in provider.MinPollIntervals) // the sweep respects the polling limits of each vendor too
+        {
+            var asked = clock.UtcNow - floor;
+            query = query.Where(p => !db.ProviderProcesses.Any(pp => pp.ProcessId == p.Id && pp.ProviderCode == code && pp.UpdatedAt > asked));
+        }
+        return await query
             .OrderBy(p => p.LastReconciledAt ?? p.UpdatedAt)
             .Select(p => p.Id)
             .Take(Math.Max(1, options.Value.BatchSize))
@@ -178,7 +184,7 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
                     p.TransitionBusiness(BusinessStatus.SIGNED, now);
                     lastEvent = J("SIGNATURE_COMPLETED", "PROVIDER", provider.Code, new { source = "reconciliation" }).Id;
                     await callbacks.EmitAsync(p, BusinessStatus.SIGNED, correlationId, lastEvent, ct);
-                    await EnsureSignedDocumentDownloadAsync(p, correlationId, lastEvent, now, ct);
+                    await EnsureAsync(p, OperationType.SIGNED_DOCUMENT_DOWNLOAD, correlationId, lastEvent, now, ct);
                     break;
                 case BusinessStatus.PARTIALLY_SIGNED:
                     await MoveAsync(BusinessStatus.PARTIALLY_SIGNED);
@@ -200,7 +206,13 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
                     break;
             }
 
-            if (target != BusinessStatus.PARTIALLY_SIGNED) await NeutralizeStatusChecksAsync(p, now, ct);
+            if (target != BusinessStatus.PARTIALLY_SIGNED) await NeutralizeAsync(p, [OperationType.PROVIDER_STATUS_CHECK, OperationType.PROVIDER_SEND_DOCUMENT], now, ct);
+            else if (internalStatus == BusinessStatus.READY_FOR_SIGNATURE)
+            {
+                // The send reached the provider but was never recorded: it must not run again, and polling has to start from here.
+                await NeutralizeAsync(p, [OperationType.PROVIDER_SEND_DOCUMENT], now, ct);
+                await EnsureAsync(p, OperationType.PROVIDER_STATUS_CHECK, correlationId, lastEvent, now, ct);
+            }
         }
 
         p.UpdatedAt = now;
@@ -212,23 +224,23 @@ public sealed class ReconciliationService(IOrchestratorDb db, IProviderAdapter p
         return result;
     }
 
-    private async Task EnsureSignedDocumentDownloadAsync(SignatureProcess p, string corr, string? cause, DateTime now, CancellationToken ct)
+    private async Task EnsureAsync(SignatureProcess p, OperationType type, string corr, string? cause, DateTime now, CancellationToken ct)
     {
-        var existing = await db.Operations.AnyAsync(o => o.ProcessId == p.Id && o.Type == OperationType.SIGNED_DOCUMENT_DOWNLOAD
+        var existing = await db.Operations.AnyAsync(o => o.ProcessId == p.Id && o.Type == type
                                                          && o.Status != OperationStatus.CANCELLED, ct);
         if (existing) return;
-        var seq = await db.Operations.CountAsync(o => o.ProcessId == p.Id && o.Type == OperationType.SIGNED_DOCUMENT_DOWNLOAD, ct);
-        var op = CreateProcessHandler.NewOperation(p.Id, OperationType.SIGNED_DOCUMENT_DOWNLOAD, seq, now,
-            retry.MaxAttemptsFor(OperationType.SIGNED_DOCUMENT_DOWNLOAD));
+        var seq = await db.Operations.CountAsync(o => o.ProcessId == p.Id && o.Type == type, ct);
+        var op = CreateProcessHandler.NewOperation(p.Id, type, seq, now,
+            retry.MaxAttemptsFor(type));
         db.Operations.Add(op);
         recorder.EnqueueOperation(op, corr, cause, now);
     }
 
-    /// <summary>The provider state is now known, so pending, failed or dead-lettered status checks are obsolete.</summary>
-    private async Task NeutralizeStatusChecksAsync(SignatureProcess p, DateTime now, CancellationToken ct)
+    /// <summary>The provider state is now known, so pending, failed or dead-lettered sends and status checks are obsolete.</summary>
+    private async Task NeutralizeAsync(SignatureProcess p, OperationType[] types, DateTime now, CancellationToken ct)
     {
         OperationStatus[] obsolete = [OperationStatus.NOT_STARTED, OperationStatus.RETRY_PENDING, OperationStatus.FAILED, OperationStatus.DLQ];
-        var ops = await db.Operations.Where(o => o.ProcessId == p.Id && o.Type == OperationType.PROVIDER_STATUS_CHECK
+        var ops = await db.Operations.Where(o => o.ProcessId == p.Id && types.Contains(o.Type)
                                                  && obsolete.Contains(o.Status)).ToListAsync(ct);
         foreach (var o in ops)
         {

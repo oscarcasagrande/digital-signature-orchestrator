@@ -60,6 +60,7 @@ public sealed class TestFixture : IAsyncLifetime
         ob.WebHost.UseUrls("http://127.0.0.1:0");
         _origin = ob.Build();
         _origin.MapGet("/doc.pdf", () => Results.File(DocBytes, "application/pdf"));
+        _origin.MapGet("/slow/{ms:int}", async (int ms) => { await Task.Delay(ms); return Results.File(DocBytes, "application/pdf"); });
         _origin.MapGet("/big", () => Results.File(new byte[2 * 1024 * 1024], "application/octet-stream"));
         _origin.MapGet("/missing", () => Results.NotFound());
         // Callback receiver: verifies the HMAC signature and records every request; behavior is controlled per key.
@@ -97,7 +98,8 @@ public sealed class TestFixture : IAsyncLifetime
             ["DOCUSIGN_INTEGRATION_KEY"] = "test-ik", ["DOCUSIGN_USER_ID"] = "test-user", ["DOCUSIGN_ACCOUNT_ID"] = "ACC",
             ["DOCUSIGN_PRIVATE_KEY"] = FakeVendors.PrivatePem.Replace("\n", "\n"), ["DOCUSIGN_BASE_URI"] = OriginUrl + "/docusign/restapi",
             ["DOCUSIGN_AUTH_SERVER"] = OriginUrl + "/docusign", ["DOCUSIGN_CONNECT_HMAC_KEY"] = FakeVendors.ConnectKey, ["DOCUSIGN_PRIVATE_KEY_FILE"] = "",
-            ["LACUNA_API_KEY"] = FakeVendors.LzApiKey, ["LACUNA_BASE_URI"] = OriginUrl + "/lacuna", ["LACUNA_WEBHOOK_SECRET"] = FakeVendors.LacunaSecret
+            ["LACUNA_API_KEY"] = FakeVendors.LzApiKey, ["LACUNA_BASE_URI"] = OriginUrl + "/lacuna", ["LACUNA_WEBHOOK_SECRET"] = FakeVendors.LacunaSecret,
+            ["DOCUSIGN_MIN_POLL_SECONDS"] = "0", ["LACUNA_MIN_POLL_SECONDS"] = "0"
         }) Environment.SetEnvironmentVariable(k, v);
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
@@ -128,6 +130,7 @@ public sealed class TestFixture : IAsyncLifetime
         b.UseSetting("Artifacts:PublicBaseUrl", "http://localhost");
         b.UseSetting("FakeProvider:SignDelaySeconds", "0.5");
         b.UseSetting("Workflow:PollIntervalSeconds", "1");
+        b.UseSetting("Workflow:MaxPollIntervalSeconds", "2");
         b.UseSetting("Retry:Jitter", "0.2");
         b.UseSetting("Retry:UnknownMaxAttempts", "2");
         b.UseSetting("Retry:Default:MaxAttempts", "4");

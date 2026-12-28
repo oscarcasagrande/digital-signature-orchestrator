@@ -8,6 +8,7 @@ namespace Orchestrator.Infrastructure.Providers;
 public sealed class InstrumentedProviderAdapter(IProviderAdapter inner) : IProviderAdapter
 {
     public string Code => inner.Code;
+    public IReadOnlyDictionary<string, TimeSpan> MinPollIntervals => inner.MinPollIntervals;
 
     private async Task<T> Run<T>(string call, Func<Task<T>> action)
     {

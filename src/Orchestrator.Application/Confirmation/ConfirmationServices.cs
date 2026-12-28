@@ -143,7 +143,11 @@ public sealed class ConfirmationService(IOrchestratorDb db, IConfirmationNotifie
                 c.Status = ConfirmationStatus.CONFIRMED;
                 c.ConfirmedAt = now;
                 c.CodeHash = null;
-                Journal("CONFIRMATION_CONFIRMED", c, correlationId, new { signerId, channel });
+                var confirmed = recorder.Journal(c.ProcessId, "CONFIRMATION_CONFIRMED", recorder.Api.Type, recorder.Api.Id, correlationId, null, new { signerId, channel });
+                // Release the signer now instead of at the next poll. Touching the process makes a check that is already running (and
+                // read the old confirmations) lose the optimistic race and start over.
+                (await db.Processes.FirstAsync(x => x.Id == processId, ct)).UpdatedAt = now;
+                await Workflow.PollState.WakeAsync(db, recorder, processId, correlationId, confirmed.Id, now, ct);
             }
             else
             {

@@ -13,6 +13,7 @@ builder.Services.AddOrchestratorTelemetry(builder.Configuration, "orchestrator-w
 builder.Services.AddHostedService<OutboxPublisher>();
 builder.Services.AddOperationConsumers(builder.Configuration);
 builder.Services.AddHostedService<Orchestrator.Infrastructure.Identity.EvidenceRetentionService>();
+builder.Services.AddHostedService<Orchestrator.Infrastructure.Persistence.DataRetentionService>();
 builder.Services.AddHostedService<Orchestrator.Infrastructure.Reconciliation.ReconciliationWorker>();
 
 await builder.Build().RunAsync();

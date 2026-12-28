@@ -45,7 +45,7 @@ public sealed class ReprocessHandler(IOrchestratorDb db, EventRecorder recorder,
                      ?? throw new ConflictException("The process has no operation to reprocess");
             }
             var isCallback = op.Type == OperationType.CALLBACK_SEND;
-            if (p.IsTerminal && !isCallback) throw new ConflictException($"Process is {p.BusinessStatus} and cannot be reprocessed");
+            if (p.IsTerminal && !Resilience.OperationDomains.RunsAfterEnd(op.Type)) throw new ConflictException($"Process is {p.BusinessStatus} and cannot be reprocessed");
 
             var now = clock.UtcNow;
             var previous = op.Status;
@@ -55,7 +55,7 @@ public sealed class ReprocessHandler(IOrchestratorDb db, EventRecorder recorder,
             op.ErrorClass = null;
             op.NextRetryAt = null;
             op.UpdatedAt = now;
-            if (!isCallback) p.TransitionOperational(OperationalStatus.READY, now); // callbacks never touch the process state
+            if (!Resilience.OperationDomains.IsAuxiliary(op.Type)) p.TransitionOperational(OperationalStatus.READY, now); // auxiliary operations never touch the process state
             p.UpdatedAt = now; // always modifies the process so concurrent reprocess requests conflict on its version
             if (isCallback)
             {
