@@ -43,6 +43,12 @@ public static class ProductionSafety
         if (!cfg.GetValue("Artifacts:BlockPrivateNetworks", true)) problems.Add("Artifacts:BlockPrivateNetworks: must be true (document URLs could reach internal services)");
         Off("Callbacks:AllowPrivateNetworks", "callbacks could reach internal services");
         Off("Callbacks:AllowHttp", "callbacks carry download links");
+        Off("Notifications:Simulated", "codes would be written to a table instead of being delivered");
+        if (!string.IsNullOrWhiteSpace(cfg["Notifications:Email:Host"]))
+        {
+            if (string.Equals(cfg["Notifications:Email:Security"], "None", StringComparison.OrdinalIgnoreCase)) problems.Add("Notifications:Email:Security: must be StartTls or Tls (codes would travel in clear text)");
+            if (string.IsNullOrWhiteSpace(cfg["Notifications:Email:From"])) problems.Add("Notifications:Email:From: required when Notifications:Email:Host is set");
+        }
         Off("Confirmation:ExposeSink", "it publishes confirmation codes");
         if ((cfg["S3:SecretKey"] ?? new S3Options().SecretKey).StartsWith("minioadmin", StringComparison.Ordinal)) problems.Add("S3:SecretKey: default MinIO credential");
         if (!isApi)

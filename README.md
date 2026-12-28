@@ -157,6 +157,12 @@ Fora do MVP: WAF, KMS, secrets manager, circuit breaker/bulkhead, alertas (seç�
 
 **Confirmação por canal**: antes de assinar, cada signatário recebe um código de 6 dígitos em cada canal exigido (quando chega a sua vez). `POST /v1/signature-processes/{id}/signers/{signerId}/confirmations/{channel}/confirm` com `{"code":"123456"}` (200; 422 errado com `attemptsRemaining`; 410 expirado; 423 bloqueado) e `.../resend` (202; 429 com `Retry-After`). Configuração em `Confirmation` (validade 600 s, 5 tentativas, intervalo mínimo 30 s, 5 envios por canal). O código nunca é gravado em claro: só o HMAC no banco; o notificador simulado grava a mensagem em `notification_sink`, lida em desenvolvimento por `GET /v1/dev/confirmation-codes/{processId}` (admin, `Confirmation__ExposeSink=true`, ligado só no compose). Falhas simuladas: e-mail `sim-down@…`, `sim-flaky-N@…`, `sim-perm@…`.
 
+**Envio do código**: por e-mail com qualquer servidor SMTP (`Notifications__Email__*`, ver `.env.example`). SMS e WhatsApp ainda não têm serviço de envio: em Development são simulados; nos demais ambientes a criação responde 400.
+
+**Prazo**: `"expiresAt": "2027-01-31T18:00:00-03:00"` na criação (padrão 30 dias, máximo 365). Vencido sem todas as assinaturas, o processo fica `EXPIRED`, é cancelado no provider e o callback `SIGNATURE_PROCESS.EXPIRED` é enviado.
+
+**Identidade do signatário**: `"proofingSessionId"` no signatário liga uma sessão de `/v1/proofing-sessions` da mesma pessoa (mesmo CPF). O documento só vai para assinatura com todas as sessões `APPROVED`; se uma for `REJECTED`, o processo é rejeitado.
+
 **Progresso**: `progress { completedSteps, totalSteps, currentStep }` na listagem e no detalhe (com `steps`). Etapas: documento recebido, confirmação por signatário e canal, assinatura por signatário, documento final e, havendo callback, a entrega do callback de conclusão. Etapas canceladas ou com falha não contam.
 
 **Portal**: coluna *Etapas* (X/Y, barra e etapa atual ao passar o mouse), aba *Etapas* no detalhe e página *Novo processo* (`/processes/new`, upload e tabela de signatários; disponível para `client`, `operator` e `admin`, nunca para `viewer`).

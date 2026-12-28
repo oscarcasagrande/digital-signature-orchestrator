@@ -29,6 +29,7 @@ public sealed class WorkflowEngine(
 {
     public const string Consumer = "provider-worker";
     private const string Actor = "WORKER";
+    private static readonly TimeSpan MaxIdentityWait = TimeSpan.FromMinutes(1);
     private TimeSpan? _reschedule; // set by a handler that wants to run again instead of completing
 
     public async Task<WorkflowOutcome> ExecuteAsync(string messageId, string operationId, string correlationId,
@@ -91,7 +92,7 @@ public sealed class WorkflowEngine(
         var p = await db.Processes.Include(x => x.Signers).FirstAsync(x => x.Id == op.ProcessId, ct);
 
         // Only pending work executes; anything else is a stale or duplicate delivery.
-        var stale = op.Type == OperationType.PROVIDER_STATUS_CHECK && PollState.Of(op).MessageId is { } expected && expected != messageId;
+        var stale = PollState.AppliesTo(op.Type) && PollState.Of(op).MessageId is { } expected && expected != messageId;
         if (stale || op.Status is not (OperationStatus.NOT_STARTED or OperationStatus.RETRY_PENDING))
         {
             await CancelLateSendAsync(p, op, correlationId, causationId, now, ct);
@@ -377,6 +378,31 @@ public sealed class WorkflowEngine(
 
             case OperationType.PROVIDER_CREATE_PROCESS:
             {
+                // Nothing leaves for the provider before the identity of every linked signer is approved.
+                var sessions = p.Signers.Where(s => s.ProofingSessionId is not null).Select(s => s.ProofingSessionId!).Distinct().ToList();
+                if (sessions.Count > 0)
+                {
+                    var results = await db.ProofingSessions.AsNoTracking().Where(s => sessions.Contains(s.Id)).Select(s => new { sessionId = s.Id, s.Result }).ToListAsync(ct);
+                    var rejected = results.Where(r => r.Result == ProofingResult.REJECTED).Select(r => r.sessionId).ToList();
+                    if (rejected.Count > 0)
+                    {
+                        Move(BusinessStatus.REJECTED);
+                        last = J("IDENTITY_REJECTED", meta: new { sessions = rejected }).Id;
+                        await Notify(BusinessStatus.REJECTED);
+                        break;
+                    }
+                    if (results.Count(r => r.Result == ProofingResult.APPROVED) < sessions.Count)
+                    {
+                        var waiting = PollState.Of(op);
+                        if (waiting.Polls == 0) last = J("IDENTITY_PENDING", meta: new { sessions }).Id;
+                        (waiting with { Polls = waiting.Polls + 1 }).SaveTo(op);
+                        // The end of the session wakes this operation; the timer only covers a wake-up lost in a race.
+                        _reschedule = PollState.Delay(waiting.Polls, options.Value, TimeSpan.Zero) is var wait && wait > MaxIdentityWait ? MaxIdentityWait : wait;
+                        break;
+                    }
+                    last = J("IDENTITY_APPROVED", meta: new { sessions }).Id;
+                }
+
                 var info = await provider.CreateProcessAsync(new CreateProviderProcessRequest(
                     p.Id, p.ExternalId, p.SignatureType,
                     p.Signers.OrderBy(s => s.Position).Select(s => new ProviderSigner(s.Position, s.Name, s.Email, s.Document, s.Order, s.SignatureType)).ToList(), op.Attempt,

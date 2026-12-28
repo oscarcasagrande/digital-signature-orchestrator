@@ -21,7 +21,8 @@ public sealed record CreateProcessResult(ProcessSummary Process, bool Created);
 
 public sealed class CreateProcessHandler(
     IOrchestratorDb db, EventRecorder recorder, IClock clock,
-    IOptions<IdempotencyOptions> options, Resilience.RetryPolicy retry, Callbacks.SsrfGuard guard, Artifacts.DocumentUploadService uploads, ILogger<CreateProcessHandler> log,
+    IOptions<IdempotencyOptions> options, Resilience.RetryPolicy retry, Callbacks.SsrfGuard guard, Artifacts.DocumentUploadService uploads,
+    Confirmation.IConfirmationChannels channels, IOptions<Workflow.ExpirationOptions> expiration, ILogger<CreateProcessHandler> log,
     CallerContext? caller = null)
 {
     public async Task<CreateProcessResult> HandleAsync(string? idempotencyKey, string body, string correlationId, CancellationToken ct)
@@ -77,6 +78,7 @@ public sealed class CreateProcessHandler(
 
         var obj = root!.AsObject();
         var (process, confirmations) = Build(obj, correlationId, now);
+        await CheckAgainstEnvironmentAsync(obj, process, now, ct);
         process.ClientId = caller?.ClientId;
         var firstOp = NewOperation(process.Id, OperationType.DOCUMENT_DOWNLOAD, 0, now, retry.MaxAttemptsFor(OperationType.DOCUMENT_DOWNLOAD));
         db.Processes.Add(process);
@@ -102,6 +104,32 @@ public sealed class CreateProcessHandler(
         log.LogInformation("Process {ProcessId} created (externalId={ExternalId}, signers={Signers})",
             process.Id, process.ExternalId, string.Join(",", process.Signers.Select(s => SensitiveMasker.MaskDocument(s.Document))));
         return new CreateProcessResult(Summary(process), true);
+    }
+
+    /// <summary>Checks that depend on this environment or on other records, so they come after the idempotency replay.</summary>
+    private async Task CheckAgainstEnvironmentAsync(JsonObject request, SignatureProcess p, DateTime now, CancellationToken ct)
+    {
+        var errors = new List<FieldError>();
+
+        var informed = CreateProcessValidator.ParseInstant((request["expiresAt"] as JsonValue)?.GetValue<string>());
+        p.ExpiresAt = informed ?? now.AddDays(expiration.Value.DefaultDays);
+        if (informed <= now) errors.Add(new("expiresAt", "Must be in the future"));
+        else if (informed > now.AddDays(expiration.Value.MaxDays)) errors.Add(new("expiresAt", $"Must be at most {expiration.Value.MaxDays} days from now"));
+
+        foreach (var s in p.Signers)
+        {
+            foreach (var c in s.Channels.Where(c => !channels.IsAvailable(c)))
+                errors.Add(new($"signers[{s.Position}].confirmation", $"The channel {c} is not available: no delivery service is configured for it"));
+
+            if (s.ProofingSessionId is not { } sessionId) continue;
+            var field = $"signers[{s.Position}].proofingSessionId";
+            // The query filter hides the sessions of other clients, so they look exactly like unknown ones.
+            var session = await db.ProofingSessions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == sessionId, ct);
+            if (session is null) errors.Add(new(field, "Unknown proofing session"));
+            else if ((JsonNode.Parse(session.SubjectJson)?["document"] as JsonValue)?.GetValue<string>() != s.Document) errors.Add(new(field, "The proofing session belongs to another person"));
+            else if (session.Result == ProofingResult.REJECTED) errors.Add(new(field, "The proofing session was rejected"));
+        }
+        if (errors.Count > 0) throw new ValidationException(errors);
     }
 
     private async Task<CreateProcessResult> ReplayAsync(string storedHash, string processId, string hash, CancellationToken ct)
@@ -142,7 +170,7 @@ public sealed class CreateProcessHandler(
             {
                 Id = Ids.New("sgn"), ProcessId = id, Position = s.Position, ExternalId = s.ExternalId, Name = s.Name, Document = s.Document,
                 Email = s.Email, Phone = s.Phone, SignatureType = s.SignatureType, Order = s.Order,
-                ConfirmationChannels = string.Join(',', s.Channels)
+                ConfirmationChannels = string.Join(',', s.Channels), ProofingSessionId = s.ProofingSessionId
             };
             p.Signers.Add(signer);
             confirmations.AddRange(s.Channels.Select(c => new SignerConfirmation

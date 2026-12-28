@@ -255,6 +255,11 @@ public sealed class IdentityValidationRunner(IOrchestratorDb db, IIdentityProofi
 
         await core.CreateReadyOperationsAsync(session, correlationId, ev.Id, ct); // IDENTITY_RISK once everything else finished
         core.Recompute(session, correlationId, ev.Id);
+        if (session.Status == ProofingSessionStatus.COMPLETED)
+        {
+            var waiting = await db.Processes.Where(p => p.BusinessStatus == BusinessStatus.VALIDATING && p.Signers.Any(s => s.ProofingSessionId == session.Id)).Select(p => p.Id).ToListAsync(ct);
+            foreach (var id in waiting) await Workflow.PollState.WakeAsync(db, recorder, id, OperationType.PROVIDER_CREATE_PROCESS, correlationId, ev.Id, now, ct);
+        }
         return ev.Id;
     }
 }

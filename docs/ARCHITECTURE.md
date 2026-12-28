@@ -104,7 +104,7 @@ Há apenas **duas chaves estrangeiras** reais: `signer.process_id` e `identity_v
 | `proofing_session` | `external_id`, `status`, `result`, `subject_json`, `client_id`, `evidence_deleted_at`, datas | Índices por `created_at` e `(status, completed_at)`. |
 | `identity_validation` | `capability`, `required`, `status`, `score`, `details_json`, `provider_code`, `operation_id` | Único `(session_id, capability)`; FK para a sessão. |
 | `reconciliation_record` | `process_id`, `trigger`, `internal_status`, `provider_status`, `outcome`, `resulting_status`, `details_json` | Só correções e chamadas manuais (D-051). |
-| `document_upload` | `client_id`, `file_name`, `content_type`, `size`, `sha256`, `storage_key` (`uploads/<id>`) | Validade lógica de 24 h; sem limpeza. |
+| `document_upload` | `client_id`, `file_name`, `content_type`, `size`, `sha256`, `storage_key` (`uploads/<id>`) | Validade lógica de 24 h; removido após 7 dias. |
 | `notification_sink` | Destino e código em claro | **Só desenvolvimento** (notificador simulado); lido pelo endpoint de desenvolvimento com `Confirmation:ExposeSink`. |
 
 **JSONB** é usado em `request_json`, `callback_json`, `identity_validations_json`, `input_json`, `output_json`, `error_json`, `metadata_json` (journal, artefato e provider), `payload_json`, `subject_json`, `details_json`. Não há índices GIN.
@@ -222,7 +222,7 @@ artifact           DOCUMENT_DOWNLOAD   busca URL ou upload, guarda ORIGINAL_DOCU
 artifact           DOCUMENT_STORE      confere o original                               DOCUMENT_RECEIVED → VALIDATING
 signature-provider PROVIDER_CREATE_PROCESS   cria no provider (idempotente)            VALIDATING → READY_FOR_SIGNATURE
 signature-provider PROVIDER_SEND_DOCUMENT    envia (ou adia até as confirmações)       READY_FOR_SIGNATURE → SIGNATURE_IN_PROGRESS
-signature-provider PROVIDER_STATUS_CHECK     consulta e se reagenda a cada 2 s         → PARTIALLY_SIGNED → SIGNED
+signature-provider PROVIDER_STATUS_CHECK     consulta e se reagenda (2 s a 5 min)       → PARTIALLY_SIGNED → SIGNED
 artifact           SIGNED_DOCUMENT_DOWNLOAD  baixa assinado e evidência                SIGNED → FINALIZING
 artifact           SIGNED_DOCUMENT_STORE     confere e conclui                         FINALIZING → COMPLETED
 
@@ -252,7 +252,7 @@ Em .NET, `__` separa níveis (`Retry__Default__MaxAttempts`). Precedência: `app
 | `ConnectionStrings__Postgres` | `localhost:5433` (appsettings) | Conexão do PostgreSQL. O compose usa o host `postgres`. |
 | `Database__MigrateOnStartup` (A) | `true` | Aplica migrações na inicialização. |
 | `RabbitMq__Host`, `Port`, `User`, `Password`, `VirtualHost` (W) | `localhost`, 5672 | Conexão do broker. |
-| `RabbitMq__Prefetch` (W) | 10 | Mensagens não confirmadas por consumidor. |
+| `RabbitMq__Prefetch` (W) | 10 | Mensagens tratadas ao mesmo tempo por consumidor (as do mesmo processo, uma por vez). |
 | `RabbitMq__OutboxBatchSize`, `OutboxPollMs` (W) | 50, 300 | Lote e intervalo do publisher. |
 | `RabbitMq__Queues__N` (W) | as 5 filas | Filas consumidas por esta instância. |
 | `S3__Endpoint`, `AccessKey`, `SecretKey`, `Bucket`, `Region` | `localhost:9000`, `signature-artifacts`, `us-east-1` | Object storage. Credenciais de desenvolvimento no compose. |
@@ -273,7 +273,9 @@ Em .NET, `__` separa níveis (`Retry__Default__MaxAttempts`). Precedência: `app
 
 | Chave | Padrão | Finalidade |
 |---|---|---|
-| `Workflow__PollIntervalSeconds` | 2 | Intervalo do `PROVIDER_STATUS_CHECK`. |
+| `Workflow__PollIntervalSeconds`, `MaxPollIntervalSeconds` | 2, 300 | Primeiro intervalo do `PROVIDER_STATUS_CHECK` e teto do crescimento (1,5x sem novidade). |
+| `Expiration__DefaultDays`, `MaxDays`, `SweepSeconds`, `ProviderGraceHours` | 30, 365, 60, 24 | Prazo padrão e máximo, intervalo da varredura e espera por um provider fora do ar. |
+| `Retention__*` (W) | outbox 7 d, inbox 30 d, uploads 7 d, códigos simulados 24 h | Limpeza das tabelas técnicas (`RetentionOptions`). |
 | `Idempotency__RetentionHours` | 24 | Validade da chave de idempotência. |
 | `Retry__Jitter` | 0,2 | Jitter relativo (±20%). |
 | `Retry__UnknownMaxAttempts` | 3 | Limite para erros desconhecidos. |
@@ -303,6 +305,8 @@ Em .NET, `__` separa níveis (`Retry__Default__MaxAttempts`). Precedência: `app
 | `Confirmation__CodeLength`, `CodeTtlSeconds`, `MaxAttempts`, `ResendMinIntervalSeconds`, `MaxSends` | 6, 600, 5, 30, 5 | Parâmetros do código. |
 | `Confirmation__HashKey` | segredo de desenvolvimento | Chave do HMAC do código; **o compose não a sobrescreve**. |
 | `Confirmation__ExposeSink` | `false` (compose: `true` na API) | Habilita o endpoint de desenvolvimento dos códigos. |
+| `Notifications__Simulated` | `true` só em Development | Canais sem serviço real gravam o código em tabela. |
+| `Notifications__Email__Host`, `Port`, `Security`, `User`, `Password`, `From`, `FromName`, `TimeoutSeconds` | vazio, 587, `StartTls` | Servidor SMTP dos códigos (`StartTls`, `Tls` ou `None`). **Senha é segredo.** Necessário na API e no Worker. |
 | `Identity__MaxEvidenceBytes`, `EvidenceRetentionDays`, `RetentionSweepMinutes` | 5242880, 30, 60 | Evidências de proofing. |
 | `Reconciliation__Enabled`, `IntervalSeconds`, `StaleAfterSeconds`, `BatchSize` | `true`, 60, 120, 50 | Reconciliador (compose: 10 s e 20 s). |
 | `Provider__Default` | `Simulated` | Provider dos **novos** processos: `Simulated`, `DocuSign` ou `Lacuna`; valor desconhecido falha na inicialização. |
@@ -310,6 +314,7 @@ Em .NET, `__` separa níveis (`Retry__Default__MaxAttempts`). Precedência: `app
 | `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_USER_ID`, `DOCUSIGN_ACCOUNT_ID` | vazio | Identificadores DocuSign. |
 | `DOCUSIGN_PRIVATE_KEY`, `DOCUSIGN_PRIVATE_KEY_FILE` | vazio | Chave RSA do JWT Grant (PEM ou caminho; o arquivo vence). **Segredo.** |
 | `DOCUSIGN_BASE_URI`, `DOCUSIGN_AUTH_SERVER` | ambiente de demonstração | Endereços REST e OAuth. |
+| `DOCUSIGN_MIN_POLL_SECONDS`, `LACUNA_MIN_POLL_SECONDS` | 900, 60 | Intervalo mínimo entre consultas ao mesmo documento. |
 | `DOCUSIGN_CONNECT_HMAC_KEY` | vazio | Chave do webhook; sem ela, todo webhook DocuSign é rejeitado. |
 | `LACUNA_API_KEY`, `LACUNA_BASE_URI`, `LACUNA_WEBHOOK_SECRET` | vazio, ambiente de demonstração | Credencial, endereço e segredo do webhook da Lacuna. |
 
@@ -404,7 +409,7 @@ Contadores de processo são emitidos depois do `SaveChanges`, na API (criação)
 1. D-026 está desatualizada: o Worker consome as cinco filas por padrão.
 2. As DLQs são alimentadas, mas ninguém as consome; a tabela `dead_letter_entry` é a fonte operacional.
 3. Retry e polling usam `available_at` no outbox; a precisão do atraso depende do intervalo do publisher (300 ms) e do tamanho do lote.
-4. Outbox, inbox, journal, registros de idempotência e uploads não têm limpeza e crescem sem limite; a expiração da idempotência é aplicada só ao reutilizar a chave.
+4. A limpeza periódica cobre outbox, inbox, idempotência, uploads e códigos simulados; journal, operações, artefatos e as DLQs do RabbitMQ não têm expiração.
 5. Fora de `Development`, API e Worker não iniciam com configuração insegura (`ProductionSafety`): autenticação desligada, `Audience` ausente, chave simétrica de JWT, chaves HMAC ausentes, curtas ou de demonstração, credenciais padrão de MinIO/RabbitMQ, redes internas liberadas ou `Confirmation:ExposeSink`.
 6. O Swagger só é publicado em `Development` ou com `Swagger__Enabled=true`.
 7. Sem healthchecks para `api`, `worker`, `portal`, `keycloak`, `otel-collector` e `callback-sink`; a `api` não aguarda Keycloak nem RabbitMQ (não usa o RabbitMQ).

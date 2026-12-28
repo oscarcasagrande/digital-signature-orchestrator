@@ -97,7 +97,14 @@ public static class DependencyInjection
         s.AddScoped<ReconciliationService>();
         s.AddScoped<ReconciliationQueries>();
         s.Configure<Orchestrator.Application.Confirmation.ConfirmationOptions>(cfg.GetSection("Confirmation"));
-        s.AddScoped<Orchestrator.Application.Confirmation.IConfirmationNotifier, Confirmation.SimulatedConfirmationNotifier>();
+        s.Configure<Confirmation.NotificationOptions>(cfg.GetSection("Notifications"));
+        s.AddSingleton<Confirmation.NotificationChannels>();
+        s.AddSingleton<Orchestrator.Application.Confirmation.IConfirmationChannels>(sp => sp.GetRequiredService<Confirmation.NotificationChannels>());
+        s.AddScoped<Confirmation.SimulatedConfirmationNotifier>();
+        s.AddScoped<Confirmation.SmtpConfirmationNotifier>();
+        s.AddScoped<Orchestrator.Application.Confirmation.IConfirmationNotifier, Confirmation.ChannelNotifier>();
+        s.Configure<ExpirationOptions>(cfg.GetSection("Expiration"));
+        s.AddScoped<ExpirationService>();
         s.AddScoped<Orchestrator.Application.Confirmation.ConfirmationService>();
         s.AddScoped<Orchestrator.Application.Confirmation.SignerAdvancer>();
         s.AddScoped<DocumentUploadService>();

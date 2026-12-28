@@ -52,6 +52,12 @@ public sealed class RateLimitedException(string message, int? retryAfterSeconds)
     public int? RetryAfterSeconds { get; } = retryAfterSeconds;
 }
 
+/// <summary>Which channels can really deliver a code in this environment. A process asking for any other is refused at creation.</summary>
+public interface IConfirmationChannels
+{
+    bool IsAvailable(string channel);
+}
+
 public sealed record ConfirmationResult(string Channel, string Status);
 public sealed record ResendResult(string Channel, string OperationId, string Status);
 
@@ -147,7 +153,7 @@ public sealed class ConfirmationService(IOrchestratorDb db, IConfirmationNotifie
                 // Release the signer now instead of at the next poll. Touching the process makes a check that is already running (and
                 // read the old confirmations) lose the optimistic race and start over.
                 (await db.Processes.FirstAsync(x => x.Id == processId, ct)).UpdatedAt = now;
-                await Workflow.PollState.WakeAsync(db, recorder, processId, correlationId, confirmed.Id, now, ct);
+                await Workflow.PollState.WakeAsync(db, recorder, processId, OperationType.PROVIDER_STATUS_CHECK, correlationId, confirmed.Id, now, ct);
             }
             else
             {

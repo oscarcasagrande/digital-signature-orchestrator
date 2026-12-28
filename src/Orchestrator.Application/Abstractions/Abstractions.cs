@@ -103,7 +103,7 @@ public sealed class EventRecorder(IOrchestratorDb db, IClock clock, ActorContext
             })
         };
         db.Outbox.Add(ob);
-        if (op.Type == Orchestrator.Domain.StateMachines.OperationType.PROVIDER_STATUS_CHECK) (Workflow.PollState.Of(op) with { MessageId = ob.Id }).SaveTo(op);
+        if (Workflow.PollState.AppliesTo(op.Type)) (Workflow.PollState.Of(op) with { MessageId = ob.Id }).SaveTo(op);
         return ob;
     }
 

@@ -11,6 +11,7 @@ public class StateMachineTests
     [InlineData(BusinessStatus.CREATED, BusinessStatus.DOCUMENT_RECEIVED)]
     [InlineData(BusinessStatus.DOCUMENT_RECEIVED, BusinessStatus.VALIDATING)]
     [InlineData(BusinessStatus.VALIDATING, BusinessStatus.READY_FOR_SIGNATURE)]
+    [InlineData(BusinessStatus.VALIDATING, BusinessStatus.REJECTED)]
     [InlineData(BusinessStatus.READY_FOR_SIGNATURE, BusinessStatus.SIGNATURE_IN_PROGRESS)]
     [InlineData(BusinessStatus.SIGNATURE_IN_PROGRESS, BusinessStatus.PARTIALLY_SIGNED)]
     [InlineData(BusinessStatus.SIGNATURE_IN_PROGRESS, BusinessStatus.SIGNED)]
@@ -30,7 +31,6 @@ public class StateMachineTests
     [InlineData(BusinessStatus.CANCELLED, BusinessStatus.CREATED)]
     [InlineData(BusinessStatus.FAILED, BusinessStatus.VALIDATING)]
     [InlineData(BusinessStatus.CREATED, BusinessStatus.SIGNED)]
-    [InlineData(BusinessStatus.VALIDATING, BusinessStatus.REJECTED)]
     [InlineData(BusinessStatus.SIGNED, BusinessStatus.SIGNATURE_IN_PROGRESS)]
     public void Invalid_business_transitions_are_rejected(BusinessStatus from, BusinessStatus to)
     {

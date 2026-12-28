@@ -905,6 +905,10 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(300)")
                         .HasColumnName("document_file_name");
 
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
                     b.Property<string>("ExternalId")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -950,6 +954,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CreatedAt")
                         .HasDatabaseName("ix_signature_process_created_at");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("ix_signature_process_expires_at");
 
                     b.HasIndex("ExternalId")
                         .HasDatabaseName("ix_signature_process_external_id");
@@ -1013,6 +1020,11 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("process_id");
 
+                    b.Property<string>("ProofingSessionId")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("proofing_session_id");
+
                     b.Property<DateTime?>("ReleasedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("released_at");
@@ -1035,6 +1047,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ProcessId")
                         .HasDatabaseName("ix_signer_process_id");
+
+                    b.HasIndex("ProofingSessionId")
+                        .HasDatabaseName("ix_signer_proofing_session_id");
 
                     b.ToTable("signer", (string)null);
                 });

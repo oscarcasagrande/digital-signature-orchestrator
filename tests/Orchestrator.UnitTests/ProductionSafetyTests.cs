@@ -39,6 +39,7 @@ public class ProductionSafetyTests
     [InlineData("Callbacks:AllowPrivateNetworks", "true")]
     [InlineData("Callbacks:AllowHttp", "true")]
     [InlineData("Confirmation:ExposeSink", "true")]
+    [InlineData("Notifications:Simulated", "true")]
     [InlineData("S3:SecretKey", "minioadmin123")]
     [InlineData("Auth:Audience", "")]
     [InlineData("Auth:SigningKey", "0123456789012345678901234567890123456789")]
@@ -50,6 +51,16 @@ public class ProductionSafetyTests
         var p = ProductionSafety.Check(Cfg(v), true).Should().ContainSingle().Which;
         p.Should().StartWith(name + ":");
         if (value.Length > 8) p.Should().NotContain(value);
+    }
+
+    [Fact]
+    public void Smtp_without_encryption_or_sender_is_refused()
+    {
+        var v = Safe();
+        (v["Notifications:Email:Host"], v["Notifications:Email:Security"]) = ("smtp.example.com", "None");
+        ProductionSafety.Check(Cfg(v), false).Should().HaveCount(2).And.Contain(p => p.StartsWith("Notifications:Email:Security:")).And.Contain(p => p.StartsWith("Notifications:Email:From:"));
+        (v["Notifications:Email:Security"], v["Notifications:Email:From"]) = ("Tls", "a@example.com");
+        ProductionSafety.Check(Cfg(v), false).Should().BeEmpty();
     }
 
     [Theory]

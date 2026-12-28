@@ -18,6 +18,8 @@ public class SignatureProcess
     public DateTime UpdatedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
     public DateTime? LastReconciledAt { get; set; }
+    /// <summary>Deadline to collect every signature; null (processes created before deadlines existed) means it never expires.</summary>
+    public DateTime? ExpiresAt { get; set; }
     public string? DocumentFileName { get; set; }
     /// <summary>Client (token azp) that created the process; null when created without authentication or by an operator.</summary>
     public string? ClientId { get; set; }

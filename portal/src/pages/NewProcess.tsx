@@ -12,6 +12,7 @@ interface Row {
   email: string;
   phone: string;
   order: string;
+  proofing: string;
 }
 
 const CHANNELS = [
@@ -22,7 +23,7 @@ const CHANNELS = [
 const SIGNATURE_TYPES = ['SIMPLE', 'ADVANCED', 'QUALIFIED'];
 
 let nextKey = 1;
-const emptyRow = (): Row => ({ key: nextKey++, name: '', document: '', email: '', phone: '', order: '' });
+const emptyRow = (): Row => ({ key: nextKey++, name: '', document: '', email: '', phone: '', order: '', proofing: '' });
 
 const newId = () =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -40,6 +41,7 @@ export function NewProcess() {
   const [signatureType, setSignatureType] = useState('ADVANCED');
   const [channels, setChannels] = useState<string[]>([]);
   const [rows, setRows] = useState<Row[]>([emptyRow()]);
+  const [expiresAt, setExpiresAt] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const [errors, setErrors] = useState<Record<string, string[]> | undefined>();
@@ -55,6 +57,7 @@ export function NewProcess() {
     const e: Record<string, string> = {};
     if (!externalId.trim()) e.externalId = 'Informe o identificador externo.';
     if (!file) e.file = 'Selecione o documento a ser assinado.';
+    if (expiresAt && !(new Date(expiresAt).getTime() > Date.now())) e.expiresAt = 'O prazo deve estar no futuro.';
     rows.forEach((r, i) => {
       if (!r.name.trim()) e[`signers[${i}].name`] = 'Informe o nome.';
       if (r.document.replace(/\D/g, '').length !== 11) e[`signers[${i}].document`] = 'O CPF deve ter 11 dígitos.';
@@ -83,12 +86,14 @@ export function NewProcess() {
         ...(r.email.trim() ? { email: r.email.trim() } : {}),
         ...(r.phone.trim() ? { phone: r.phone.trim() } : {}),
         ...(r.order.trim() ? { order: Number(r.order) } : {}),
+        ...(r.proofing.trim() ? { proofingSessionId: r.proofing.trim() } : {}),
       }));
       const request: NewProcessRequest = {
         externalId: externalId.trim(),
         document: { fileName: file!.name, source: { type: 'UPLOAD', uploadId: upload.uploadId } },
         signers,
         defaults: { signatureType, confirmation: channels },
+        ...(expiresAt ? { expiresAt: new Date(expiresAt).toISOString() } : {}),
       };
       // Same payload keeps the key (a retry after a network failure replays instead of duplicating); an edited payload gets a new one.
       const body = JSON.stringify(request);
@@ -154,6 +159,13 @@ export function NewProcess() {
           </select>
         </label>
 
+        <label>
+          Prazo para assinar (opcional)
+          <input type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} aria-invalid={!!local.expiresAt} />
+          <span className="hint">Sem prazo informado, vale o padrão do ambiente (30 dias). Depois dele o processo expira.</span>
+          {local.expiresAt && <span className="field-error" role="alert">{local.expiresAt}</span>}
+        </label>
+
         <fieldset>
           <legend>Confirmação por código antes de assinar</legend>
           {CHANNELS.map((c) => (
@@ -163,6 +175,7 @@ export function NewProcess() {
             </label>
           ))}
         </fieldset>
+        {rows.map((r, i) => cell(i, 'confirmation').length > 0 && <div key={r.key}>Signatário {i + 1}: {cell(i, 'confirmation')}</div>)}
 
         <div>
           <h2>Signatários</h2>
@@ -172,7 +185,7 @@ export function NewProcess() {
               <thead>
                 <tr>
                   <th scope="col">Nome</th><th scope="col">CPF</th><th scope="col">E-mail</th><th scope="col">Telefone</th>
-                  <th scope="col">Ordem</th><th scope="col"><span className="sr-only">Ações</span></th>
+                  <th scope="col">Ordem</th><th scope="col">Sessão de identidade</th><th scope="col"><span className="sr-only">Ações</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -183,6 +196,7 @@ export function NewProcess() {
                     <td><input aria-label={`E-mail do signatário ${i + 1}`} type="email" value={r.email} onChange={(e) => update(r.key, { email: e.target.value })} />{cell(i, 'email')}</td>
                     <td><input aria-label={`Telefone do signatário ${i + 1}`} type="tel" value={r.phone} placeholder="+5511999990000" onChange={(e) => update(r.key, { phone: e.target.value })} />{cell(i, 'phone')}</td>
                     <td><input aria-label={`Ordem do signatário ${i + 1}`} className="narrow" inputMode="numeric" value={r.order} onChange={(e) => update(r.key, { order: e.target.value.replace(/\D/g, '') })} />{cell(i, 'order')}</td>
+                    <td><input aria-label={`Sessão de identidade do signatário ${i + 1}`} value={r.proofing} placeholder="opcional" onChange={(e) => update(r.key, { proofing: e.target.value })} />{cell(i, 'proofingSessionId')}</td>
                     <td>
                       <button type="button" className="secondary" disabled={rows.length === 1} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}
                         aria-label={`Remover signatário ${i + 1}`}>Remover</button>
@@ -192,7 +206,7 @@ export function NewProcess() {
               </tbody>
             </table>
           </div>
-          <p className="hint">Sem ordem, todos assinam em paralelo. Com ordem (1, 2, 3…), cada grupo assina depois do anterior; todos precisam ter ordem.</p>
+          <p className="hint">Sem ordem, todos assinam em paralelo. Com ordem (1, 2, 3…), cada grupo assina depois do anterior; todos precisam ter ordem. Com uma sessão de identidade, o documento só vai para assinatura depois que ela for aprovada.</p>
           <button type="button" className="secondary" onClick={() => setRows((rs) => [...rs, emptyRow()])}>Adicionar signatário</button>
         </div>
 

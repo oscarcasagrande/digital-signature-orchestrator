@@ -46,7 +46,7 @@ Cada seção de requisito traz um bloco `Estado` com a referência às specs e �
 - **Login com PKCE** (authorization code + S256) no portal e **renovação do access token** por refresh token (seção 37, spec 009 e correção posterior).
 - **Adapters de DocuSign e Lacuna Signer em sandbox**, escolhidos por configuração, com webhooks assinados (seções 18, 29 e 47, spec 011). Os mapeamentos HTTP ainda não foram validados contra os sandboxes reais.
 - **Limites e rate limit** documentados: limite na criação de processo, no reenvio de código, em callbacks por host, no tamanho de documentos e evidências (seções 8, 37 e 42).
-- **Correções de texto do PRD original** onde ele divergia do que foi construído: `output.destination` (não implementado), abas do portal (dez, não nove), `FAILED` e `EXPIRED` (sem gatilho), circuit breaker e bulkhead (não implementados), políticas de identity proofing (não implementadas), single-use de download (não implementado).
+- **Correções de texto do PRD original** onde ele divergia do que foi construído: `output.destination` (não implementado), abas do portal (dez, não nove), `FAILED` (sem gatilho), circuit breaker e bulkhead (não implementados), políticas de identity proofing (não implementadas), single-use de download (não implementado).
 - **Seções novas**: 53 (Rastreabilidade), 54 (Limitações Conhecidas e Riscos) e 55 (Documentos Relacionados).
 - **Critérios de aceite e Definition of Done** (seções 49 e 50) agora indicam o teste automatizado que cobre cada item, ou a ausência dele.
 - **Detalhe técnico** (projetos, modelo de dados, filas, configuração, docker-compose) saiu do escopo do PRD e está em [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -252,11 +252,11 @@ A plataforma será composta pelos seguintes domínios funcionais:
 | Domínio | Responsabilidade | Estado |
 |---|---|---|
 | Signature Orchestration | Orquestrar processos de assinatura | Implementado |
-| Identity Proofing | Validar identidade dos signatários | Implementado parcialmente (adapter simulado; sessão independente do processo de assinatura) |
+| Identity Proofing | Validar identidade dos signatários | Implementado parcialmente (adapter simulado; a sessão pode ser ligada ao signatário) |
 | Document Management | Receber e preservar documentos | Implementado (URL ou upload) |
 | Provider Integration | Integrar provedores externos | Implementado parcialmente (simulado, DocuSign e Lacuna) |
 | Workflow Engine | Controlar o processo | Implementado |
-| State Machine | Controlar estados | Implementado (`FAILED` e `EXPIRED` sem gatilho; seção 11) |
+| State Machine | Controlar estados | Implementado (`FAILED` sem gatilho; seção 11) |
 | Event Journal | Registrar eventos | Implementado |
 | Artifact Management | Gerenciar artefatos | Implementado |
 | Callback Management | Notificar consumidores | Implementado |
@@ -435,7 +435,7 @@ Estados da confirmação por canal: `PLANNED`, `SENDING`, `SENT`, `CONFIRMED` e 
 - O reenvio responde **202**; acima do teto de envios ou antes do intervalo, **429** (com `Retry-After` no caso do intervalo). Reenviar a um canal bloqueado emite código novo e zera as tentativas.
 - O envio (`CONFIRMATION_SEND`) é uma operação assíncrona com retry e DLQ próprios (domínio `notification`) e **auxiliar**: não altera o estado operacional do processo. A verificação (`CONFIRMATION_VERIFY`) é gravada na própria requisição como operação já concluída.
 - Cada tentativa gera evento: `CONFIRMATION_CONFIRMED`, `CONFIRMATION_CODE_REJECTED`, `CONFIRMATION_LOCKED`, `CONFIRMATION_CODE_EXPIRED`.
-- O notificador simulado grava o código em uma tabela de desenvolvimento; a leitura em `GET /v1/dev/confirmation-codes/{processId}` só existe com `Confirmation:ExposeSink=true` e papel `admin`, e é ligada apenas no compose.
+- O envio usa SMTP para e-mail (`Notifications:Email:*`). Um canal sem serviço de envio é recusado com 400 na criação do processo; em Development, um notificador simulado grava o código em uma tabela. A leitura em `GET /v1/dev/confirmation-codes/{processId}` só existe com `Confirmation:ExposeSink=true` e papel `admin`, e é ligada apenas no compose.
 
 **Liberação no provider.** Com o provider simulado, cada signatário é liberado individualmente quando confirma e é a sua vez. DocuSign e Lacuna não têm liberação por signatário: os códigos vão a todos e o documento só é enviado ao provider quando **todos** os canais de **todos** os signatários estão confirmados; a ordem passa a ser delegada ao provider (D-085).
 
@@ -512,7 +512,7 @@ A assinatura é `sha256=` seguido do hexadecimal de `HMAC-SHA256(segredo, "{time
 
 Falhas de callback deverão possuir retry independente do processo principal.
 
-**Eventos emitidos.** O `eventType` é `SIGNATURE_PROCESS.<STATUS>` para os estados `SIGNATURE_IN_PROGRESS`, `PARTIALLY_SIGNED`, `SIGNED`, `COMPLETED`, `REJECTED` e `CANCELLED`. `FAILED` e `EXPIRED` também são notificáveis, mas nenhum fluxo leva o processo a esses estados hoje (seção 11).
+**Eventos emitidos.** O `eventType` é `SIGNATURE_PROCESS.<STATUS>` para os estados `SIGNATURE_IN_PROGRESS`, `PARTIALLY_SIGNED`, `SIGNED`, `COMPLETED`, `REJECTED`, `CANCELLED` e `EXPIRED`. `FAILED` também é notificável, mas nenhum fluxo leva o processo a esse estado hoje (seção 11).
 
 **Entrega.** Cada emissão é uma operação `CALLBACK_SEND` (domínio `callback`), gravada na mesma transação da mudança de estado. Responder 2xx conta como entregue; 408, 429, 5xx e falha de rede são transitórios (retry com backoff, depois `callback-dlq`); os demais 4xx e qualquer 3xx são permanentes. Não se seguem redirecionamentos. O timeout é de 10 s. A operação é auxiliar: nunca altera o estado do processo e roda mesmo com o processo terminal.
 
@@ -694,7 +694,7 @@ Evidência: JSON com `type`, `contentType` (`image/jpeg` ou `image/png`) e `cont
 > **Estado:** Implementado parcialmente.
 >
 > - **Implementado:** as 11 capabilities, sessões, evidências, resultado agregado, retry, DLQ, retenção e exclusão, segregação por cliente.
-> - **Falta:** (a) existe **um único adapter, simulado**: não há integração com fornecedor real de identidade, então o desacoplamento está provado só pela ausência de tipos de fornecedor no contrato; (b) a sessão **não está ligada ao processo de assinatura** (nenhuma assinatura espera uma sessão aprovada); (c) não há callback ao fim da sessão (consulta por polling) nem expiração de sessão; (d) o portal mostra só as capabilities pedidas, não o resultado da sessão.
+> - **Falta:** (a) existe **um único adapter, simulado**: não há integração com fornecedor real de identidade, então o desacoplamento está provado só pela ausência de tipos de fornecedor no contrato; (b) a ligação com a assinatura é opcional, por `signers[i].proofingSessionId` (D-106); (c) não há callback ao fim da sessão (consulta por polling) nem expiração de sessão; (d) o portal mostra o resultado das sessões ligadas, sem o detalhe de cada validação.
 >
 > Specs 005, 009. D-041 a D-048, D-067. Política de dados: [DATA-PROTECTION.md](DATA-PROTECTION.md).
 
@@ -781,7 +781,7 @@ Na implementação, `COMPLETED` também é terminal (nenhuma transição sai del
 |---|---|
 | `CREATED` | `DOCUMENT_RECEIVED` |
 | `DOCUMENT_RECEIVED` | `VALIDATING` |
-| `VALIDATING` | `READY_FOR_SIGNATURE` |
+| `VALIDATING` | `READY_FOR_SIGNATURE`, `REJECTED` |
 | `READY_FOR_SIGNATURE` | `SIGNATURE_IN_PROGRESS` |
 | `SIGNATURE_IN_PROGRESS` | `PARTIALLY_SIGNED`, `SIGNED`, `REJECTED` |
 | `PARTIALLY_SIGNED` | `SIGNED`, `REJECTED` |
@@ -789,12 +789,12 @@ Na implementação, `COMPLETED` também é terminal (nenhuma transição sai del
 | `FINALIZING` | `COMPLETED` |
 | terminais | nenhum |
 
-`REJECTED` só é alcançável a partir de `SIGNATURE_IN_PROGRESS` ou `PARTIALLY_SIGNED`. Uma transição inválida é erro permanente (`409 Invalid state transition` quando pedida pela API). Os estados são devolvidos como texto em `businessStatus`.
+`REJECTED` é alcançável a partir de `VALIDATING` (identidade recusada), `SIGNATURE_IN_PROGRESS` ou `PARTIALLY_SIGNED`. `EXPIRED` ocorre quando o prazo (`expiresAt`, 30 dias por padrão) vence sem todas as assinaturas. Uma transição inválida é erro permanente (`409 Invalid state transition` quando pedida pela API). Os estados são devolvidos como texto em `businessStatus`.
 
 > **Estado:** Implementado parcialmente.
 >
 > - **Implementado:** todos os estados e transições acima, validados em um único ponto, com testes de cada transição válida, inválida e terminal.
-> - **Falta:** `FAILED` e `EXPIRED` **existem na máquina, mas nenhum fluxo leva o processo até eles**. Uma falha permanente de operação mantém o estado de negócio atual e coloca o estado operacional em `MANUAL_ACTION` (seção 16); não há expiração de processo nem limite de tempo de assinatura (o polling do provider não tem fim). Por isso callbacks `FAILED` e `EXPIRED` nunca são emitidos e a métrica de falhas só conta `REJECTED` na prática.
+> - **Falta:** `FAILED` **existe na máquina, mas nenhum fluxo leva o processo até ele**. Uma falha permanente de operação mantém o estado de negócio atual e coloca o estado operacional em `MANUAL_ACTION` (seção 16), até o prazo vencer. Por isso o callback `FAILED` nunca é emitido e a métrica de falhas conta `REJECTED` e `EXPIRED` na prática.
 >
 > Specs 001, 006. D-007, D-012, D-014.
 
@@ -888,7 +888,8 @@ Além dessas, a implementação acrescentou `CONFIRMATION_SEND` e `CONFIRMATION_
 | `IDENTITY_VALIDATION` | `identity-proofing` | Uma validação de uma sessão de proofing. |
 | `PROVIDER_CREATE_PROCESS` | `signature-provider` | Cria o processo no provider (idempotente por referência externa). |
 | `PROVIDER_SEND_DOCUMENT` | `signature-provider` | Envia o documento; adiado até todas as confirmações nos providers sem liberação por signatário. |
-| `PROVIDER_STATUS_CHECK` | `signature-provider` | Polling do status; cada consulta é uma nova operação, reagendada a cada 2 s. |
+| `PROVIDER_STATUS_CHECK` | `signature-provider` | Consulta do status: uma única operação que se reagenda, com espera crescente de 2 s até 5 min e o mínimo exigido pelo provider. |
+| `PROVIDER_CANCEL` | `signature-provider` | Cancela no provider com retry, quando o cancelamento direto falha ou o processo termina durante o envio; auxiliar. |
 | `SIGNED_DOCUMENT_DOWNLOAD` | `artifact` | Baixa o assinado e a evidência. |
 | `SIGNED_DOCUMENT_STORE` | `artifact` | Confere os artefatos finais e conclui o processo. |
 | `CALLBACK_SEND` | `callback` | Auxiliar. |
@@ -2377,7 +2378,7 @@ Medidor OpenTelemetry `Orchestrator`. Os nomes abaixo são os dos instrumentos; 
 |---|---|---|---|---|
 | Process Created | `orchestrator.process.created` | contador | | Implementado |
 | Process Completed | `orchestrator.process.completed` | contador | | Implementado |
-| Process Failed | `orchestrator.process.failed` | contador | `status` | Implementado parcialmente: conta `FAILED`, `REJECTED` e `EXPIRED`, mas só `REJECTED` ocorre na prática (seção 11) |
+| Process Failed | `orchestrator.process.failed` | contador | `status` | Implementado parcialmente: conta `FAILED`, `REJECTED` e `EXPIRED`, mas `FAILED` não ocorre na prática (seção 11) |
 | Average Completion Time | `orchestrator.process.completion_time` | histograma (s) | | Implementado |
 | Provider Latency | `orchestrator.provider.latency` | histograma (ms) | `provider`, `call` | Implementado |
 | Provider Error Rate | `orchestrator.provider.errors` | contador | `provider`, `call`, `transient` | Implementado (a taxa se obtém dividindo pelas chamadas do histograma de latência) |
@@ -2807,7 +2808,7 @@ O MVP está **entregue** (specs 001 a 008).
 | PostgreSQL + JSONB | Implementado | Seção 25. |
 | Object Storage | Implementado | MinIO por API S3. |
 | Queue / Event Bus | Implementado | RabbitMQ. |
-| State Machine | Implementado parcialmente | `FAILED` e `EXPIRED` sem gatilho. |
+| State Machine | Implementado parcialmente | `FAILED` sem gatilho. |
 | Event Journal | Implementado | Append-only por trigger. |
 | Callback | Implementado | Assinado, com registro de destinos. |
 | Retry | Implementado | Seção 15. |
@@ -3200,22 +3201,22 @@ Seção acrescentada na versão 2.0. Reúne o que as decisões, as specs (suposi
 | # | Tipo | Limitação ou risco | Seção | Origem |
 |---|---|---|---|---|
 | L-01 | Limitação | **`output.destination` e `OUTPUT_DELIVERY` nunca foram implementados.** O campo é aceito e ignorado; o consumidor só recebe o link no callback ou o obtém por download. | 6, 13, 30 | Spec 002, D-018 |
-| L-02 | Limitação | `identityProofing.validations` no processo é só registrado: não executa validação nem bloqueia a assinatura. A sessão de proofing é independente e não há vínculo entre as duas. | 6, 9, 49 (item 4) | Specs 001, 005 |
-| L-03 | Limitação | `FAILED`, `EXPIRED` e `SUSPENDED` existem, mas nenhum fluxo leva até eles. Não há expiração nem limite de tempo de assinatura; uma falha permanente deixa o processo no estado atual com `MANUAL_ACTION`. | 11, 12 | D-007, D-012 |
-| L-04 | Risco | O polling do provider cria uma nova operação `PROVIDER_STATUS_CHECK` a cada 2 s enquanto o processo estiver pendente, sem limite: processos que nunca terminam geram operações sem fim. | 13 | D-013 |
+| L-02 | Limitação | `identityProofing.validations` no processo é só registrado. O que condiciona a assinatura é `signers[i].proofingSessionId`, opcional (D-106). | 6, 9, 49 (item 4) | Specs 001, 005, 012 |
+| L-03 | Limitação | `FAILED` e `SUSPENDED` existem, mas nenhum fluxo leva até eles: uma falha permanente deixa o processo no estado atual com `MANUAL_ACTION`, até o prazo vencer (`EXPIRED`, D-105). Processos criados antes da spec 012 não têm prazo. | 11, 12 | D-007, D-012 |
+| L-04 | Resolvido | A consulta ao provider é uma única operação com espera crescente (D-101), e processos parados expiram (D-105). | 13 | D-013 |
 | L-05 | Risco | **Os adapters de DocuSign e Lacuna não foram validados contra os sandboxes reais** (sem credenciais no desenvolvimento). Os mapeamentos vêm da documentação pública e foram testados só contra servidores falsos; os campos da Lacuna (upload, `flowActions`, nomes de status, `content?type=`) são os mais incertos. Os testes `LiveProviderTests` ficam pulados sem credenciais. | 18, 29, 50 | D-084, D-088, spec 011 |
 | L-06 | Limitação | DocuSign e Lacuna não liberam por signatário: o documento só vai ao provider depois de todos os canais de todos os signatários confirmados e a ordem fica a cargo do provider. Assinatura avançada ou qualificada específica do fornecedor não é configurada. E-mail é obrigatório por signatário nesses providers. | 6, 29 | D-085, spec 011 |
 | L-07 | Risco | A Lacuna pode duplicar o documento remoto se a conexão cair entre a criação remota e o commit local. | 21, 29 | Spec 011 |
-| L-08 | Limitação | **O envio do código de confirmação só tem notificador simulado**: não existe canal real de e-mail, SMS ou WhatsApp. Também não há token de signatário: a aplicação consumidora repassa o código recebido. | 6 | D-075, spec 010 |
+| L-08 | Limitação | Só o e-mail tem envio real (SMTP); SMS e WhatsApp são recusados na criação fora de Development (D-104). Devoluções de e-mail não são tratadas. Também não há token de signatário: a aplicação consumidora repassa o código recebido. | 6 | D-075, D-104 |
 | L-09 | Limitação | Falha permanente do notificador deixa a confirmação em envio até o reprocessamento da operação. | 6, 16 | Spec 010 |
 | L-10 | Limitação | Identity Proofing só tem adapter simulado; sem callback ao fim da sessão, sem expiração de sessão; reprocessar com `SIM-FLAKY` não garante sucesso. Evidências só em JSON base64. | 9 | Spec 005, D-047 |
 | L-11 | Limitação | Não há circuit breaker (Fase 2) nem bulkhead por fornecedor; todos os providers compartilham a fila `signature-provider`. | 19, 20 | Constituição V, D-026 |
 | L-12 | Limitação | Não há motor de políticas de Identity Proofing nem roteamento, fallback ou seleção dinâmica de provider (Fases 2 e 3). | 10, 47, 48 | Spec 005, D-082 |
 | L-13 | Limitação | Link de download sem revogação e sem uso único: vale para vários downloads até expirar. A base da URL (`Artifacts:PublicBaseUrl`) está em `http://localhost:8080`; fora do ambiente local é preciso configurá-la. | 31 | D-016, D-061 |
-| L-14 | Limitação | Uploads não consumidos não são removidos (vencem em 24 h só para uso). Documentos, evidências de processos, outbox, inbox, journal e registros de idempotência não têm retenção nem rotina de limpeza e crescem sem limite. | 22, 23, 24, 26, 38 | D-004, D-080 |
+| L-14 | Limitação | Outbox, inbox, idempotência e uploads têm limpeza (D-103). Documentos, evidências de processos, journal, operações e as DLQs do RabbitMQ não têm retenção e crescem sem limite. | 22, 23, 24, 26, 38 | D-004, D-103 |
 | L-15 | Limitação | Metadados nativos do provider preservados são mínimos (no DocuSign: `envelopeId`, status e contagem de signatários); não existem os artefatos `provider/completion-certificate.pdf` e `evidence/audit.json` do PRD original. | 26, 28 | Código |
 | L-16 | Limitação | Não há evento `SIGNER_OPENED_DOCUMENT` nem evento de journal para falha de callback. | 24 | Código |
-| L-17 | Limitação | A métrica `orchestrator.process.failed` conta `FAILED`, `REJECTED` e `EXPIRED`, mas só `REJECTED` ocorre; `Signature Conversion` não tem métrica própria. | 40 | Código |
+| L-17 | Limitação | A métrica `orchestrator.process.failed` conta `FAILED`, `REJECTED` e `EXPIRED`, mas `FAILED` não ocorre; `Signature Conversion` não tem métrica própria. | 40 | Código |
 
 ## 54.2 Segurança e proteção de dados
 

@@ -66,6 +66,8 @@ export interface Signer {
   phone?: string | null; // masked by the API
   signatureType?: string | null;
   order?: number | null;
+  proofingSessionId?: string | null;
+  proofingResult?: string | null;
   confirmations?: Confirmation[];
 }
 
@@ -75,6 +77,7 @@ export interface NewSigner {
   email?: string;
   phone?: string;
   order?: number;
+  proofingSessionId?: string;
 }
 
 export interface NewProcessRequest {
@@ -82,6 +85,7 @@ export interface NewProcessRequest {
   document: { fileName: string; source: { type: 'UPLOAD'; uploadId: string } };
   signers: NewSigner[];
   defaults: { signatureType: string; confirmation: string[] };
+  expiresAt?: string;
 }
 
 export interface UploadedDocument {
@@ -104,6 +108,7 @@ export interface ProcessDetail {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  expiresAt?: string | null;
   documentFileName: string | null;
   provider: string | null;
   sla: Sla;

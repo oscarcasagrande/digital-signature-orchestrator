@@ -325,7 +325,7 @@ function Overview({ p }: { p: Detail }) {
     ['Signature type', p.signatureType], ['Business status', <StatusBadge key="b" value={p.businessStatus} />],
     ['Operational status', <StatusBadge key="o" value={p.operationalStatus} />], ['SLA', <StatusBadge key="s" value={p.sla} />],
     ['Signers', p.signers.filter((s) => s.signed).length + '/' + p.signers.length], ['Created', formatDateTime(p.createdAt)],
-    ['Updated', formatDateTime(p.updatedAt)], ['Completed', formatDateTime(p.completedAt)], ['Callback destination', dest],
+    ['Updated', formatDateTime(p.updatedAt)], ['Completed', formatDateTime(p.completedAt)], ['Expires', formatDateTime(p.expiresAt)], ['Callback destination', dest],
     ['Correlation id', p.correlationId],
   ];
   return (
@@ -363,10 +363,21 @@ function Signers({ p }: { p: Detail }) {
 
 function Identity({ p }: { p: Detail }) {
   const v = p.identityValidations ?? [];
-  if (v.length === 0) return <p className="empty">No identity validations were requested.</p>;
+  const linked = p.signers.filter((s) => s.proofingSessionId);
+  if (v.length === 0 && linked.length === 0) return <p className="empty">No identity validations were requested.</p>;
   return (
     <>
-      <p className="hint">Capabilities requested for this process (executed through an identity proofing session).</p>
+      {linked.length > 0 && (
+        <>
+          <p className="hint">The document is only sent for signature after these identity sessions are approved.</p>
+          <ul className="plain">
+            {linked.map((s) => (
+              <li key={s.id}>{s.name}: <code>{s.proofingSessionId}</code> <StatusBadge value={s.proofingResult ?? 'PENDING'} /></li>
+            ))}
+          </ul>
+        </>
+      )}
+      {v.length > 0 && <p className="hint">Capabilities requested for this process (informative; only a linked session blocks the signature).</p>}
       <ul className="plain">
         {v.map((x) => {
           const type = typeof x === 'string' ? x : x.type;

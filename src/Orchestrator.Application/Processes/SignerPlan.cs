@@ -5,7 +5,8 @@ namespace Orchestrator.Application.Processes;
 
 /// <summary>A signer after defaults were applied (what is stored and what drives confirmation and ordering).</summary>
 public sealed record EffectiveSigner(int Position, string ExternalId, string Name, string Document, string? Email, string? Phone,
-    string SignatureType, int? Order, IReadOnlyList<string> Channels);
+    string SignatureType, int? Order, IReadOnlyList<string> Channels,
+    string? ProofingSessionId = null);
 
 /// <summary>
 /// Resolves the signers of a creation payload: applies process defaults, validates contacts, channels, ordering and CPF.
@@ -117,7 +118,10 @@ public static partial class SignerPlan
                 else errors.Add(new($"{f}.order", "Must be an integer greater than or equal to 1"));
             }
 
-            result.Add(new EffectiveSigner(i, externalId ?? $"signer-{i + 1}", name ?? "", doc ?? "", email, phone, type, order, channels));
+            var session = Str(s["proofingSessionId"]);
+            if (s["proofingSessionId"] is not null && (string.IsNullOrWhiteSpace(session) || session.Length > 40)) errors.Add(new($"{f}.proofingSessionId", "Must be the id of a proofing session"));
+
+            result.Add(new EffectiveSigner(i, externalId ?? $"signer-{i + 1}", name ?? "", doc ?? "", email, phone, type, order, channels, session));
         }
 
         if (anyOrder)

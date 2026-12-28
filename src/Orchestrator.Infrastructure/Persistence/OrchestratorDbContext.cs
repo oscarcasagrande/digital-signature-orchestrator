@@ -53,6 +53,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.HasIndex(x => x.ExternalId);
             e.HasIndex(x => x.CreatedAt);
             e.HasIndex(x => new { x.BusinessStatus, x.UpdatedAt });
+            e.HasIndex(x => x.ExpiresAt);
         });
         b.Entity<Signer>(e =>
         {
@@ -67,6 +68,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.ConfirmationChannels).HasMaxLength(40);
             e.Ignore(x => x.Channels);
             e.Property(x => x.Order).HasColumnName("sign_order");
+            e.Property(x => x.ProofingSessionId).HasMaxLength(40);
+            e.HasIndex(x => x.ProofingSessionId);
         });
         b.Entity<Operation>(e =>
         {

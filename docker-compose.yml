@@ -42,6 +42,13 @@ x-app-env: &app-env
   LACUNA_API_KEY: ${LACUNA_API_KEY:-}
   LACUNA_BASE_URI: ${LACUNA_BASE_URI:-}
   LACUNA_WEBHOOK_SECRET: ${LACUNA_WEBHOOK_SECRET:-}
+  # Confirmation codes by e-mail: with a host in .env they are really sent; empty = simulated (this is a Development setup).
+  Notifications__Email__Host: ${Notifications__Email__Host:-}
+  Notifications__Email__Port: ${Notifications__Email__Port:-587}
+  Notifications__Email__Security: ${Notifications__Email__Security:-StartTls}
+  Notifications__Email__User: ${Notifications__Email__User:-}
+  Notifications__Email__Password: ${Notifications__Email__Password:-}
+  Notifications__Email__From: ${Notifications__Email__From:-}
 
 services:
   postgres:

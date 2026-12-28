@@ -18,6 +18,7 @@ public sealed class SwaggerExamplesFilter : IOperationFilter
         { "name": "Maria Souza", "document": "12345678909", "email": "maria@example.com", "phone": "+5511999990000" },
         { "name": "João Lima", "document": "98765432100", "email": "joao@example.com", "phone": "+5511988880000" }
       ],
+      "expiresAt": "2027-01-31T18:00:00-03:00",
       "callback": { "url": "https://cliente.exemplo.com/callbacks/assinatura" }
     }
     """;
@@ -28,7 +29,8 @@ public sealed class SwaggerExamplesFilter : IOperationFilter
       "document": { "fileName": "contrato.pdf", "source": { "type": "URL", "url": "https://exemplo.com/contrato.pdf" } },
       "defaults": { "signatureType": "ADVANCED", "confirmation": ["EMAIL"] },
       "signers": [
-        { "name": "Maria Souza", "document": "12345678909", "email": "maria@example.com", "order": 1 },
+        { "name": "Maria Souza", "document": "12345678909", "email": "maria@example.com", "order": 1,
+          "proofingSessionId": "prf_0199a1b2c3d4" },
         { "name": "João Lima", "document": "98765432100", "email": "joao@example.com", "order": 2,
           "signatureType": "QUALIFIED", "confirmation": ["EMAIL", "WHATSAPP"], "phone": "+5511988880000" },
         { "name": "Ana Costa", "document": "11144477735", "order": 2, "confirmation": [] }
@@ -55,6 +57,9 @@ public sealed class SwaggerExamplesFilter : IOperationFilter
             op.Description = "Signatários aceitam name, document (CPF), email, phone, signatureType, order e confirmation (canais EMAIL, SMS, WHATSAPP). "
                 + "`defaults.signatureType` e `defaults.confirmation` são herdados por quem não informa os seus; `confirmation: []` desliga a herança. "
                 + "Sem `order` todos assinam em paralelo; com `order`, valores iguais assinam juntos e não pode haver lacunas. "
+                + "`expiresAt` (com fuso) é o prazo para todos assinarem; sem ele valem 30 dias. Vencido o prazo, o processo fica EXPIRED e é cancelado no provider. "
+                + "`proofingSessionId` liga o signatário a uma sessão de proofing da mesma pessoa: o documento só vai para assinatura com a sessão APPROVED, e REJECTED rejeita o processo. "
+                + "Canais sem serviço de envio configurado no ambiente são recusados com 400. "
                 + "Erros de validação apontam `signers[i].campo`. O payload anterior (signature.type, externalId do signatário) continua válido.";
             op.Parameters.Add(new OpenApiParameter { Name = "Idempotency-Key", In = ParameterLocation.Header, Required = true, Schema = new OpenApiSchema { Type = "string", MaxLength = 128 } });
             Body(op, ("simples", "Lista de nomes e contatos com defaults", SimpleCreate), ("sequencial", "Assinatura sequencial com exceções por pessoa", SequentialCreate),

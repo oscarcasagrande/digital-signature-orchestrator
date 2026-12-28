@@ -20,7 +20,7 @@ public static class BusinessStateMachine
     {
         [BusinessStatus.CREATED] = [BusinessStatus.DOCUMENT_RECEIVED],
         [BusinessStatus.DOCUMENT_RECEIVED] = [BusinessStatus.VALIDATING],
-        [BusinessStatus.VALIDATING] = [BusinessStatus.READY_FOR_SIGNATURE],
+        [BusinessStatus.VALIDATING] = [BusinessStatus.READY_FOR_SIGNATURE, BusinessStatus.REJECTED], // rejected: the identity of a signer was refused
         [BusinessStatus.READY_FOR_SIGNATURE] = [BusinessStatus.SIGNATURE_IN_PROGRESS],
         [BusinessStatus.SIGNATURE_IN_PROGRESS] = [BusinessStatus.PARTIALLY_SIGNED, BusinessStatus.SIGNED, BusinessStatus.REJECTED],
         [BusinessStatus.PARTIALLY_SIGNED] = [BusinessStatus.SIGNED, BusinessStatus.REJECTED],
