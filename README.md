@@ -4,13 +4,15 @@ Plataforma de orquestração de assinaturas digitais (MVP), independente de forn
 
 ## Executar
 
-Pré-requisitos: Docker (e .NET 8 SDK para rodar os testes).
+Pré-requisitos: Docker (e .NET 10 SDK para rodar os testes).
 
 ```bash
 docker compose up -d --build      # postgres, rabbitmq, api (:8080), worker
 bash scripts/smoke-test.sh        # valida o fluxo ponta a ponta
 docker compose down               # (-v apaga os dados)
 ```
+
+> O compose é um ambiente de **desenvolvimento** (`ASPNETCORE_ENVIRONMENT=Development`). Em qualquer outro ambiente, a API e o Worker se recusam a iniciar com autenticação desligada, chaves de demonstração ou rede interna liberada; a mensagem de erro lista o que corrigir (`src/Orchestrator.Infrastructure/ProductionSafety.cs`).
 
 - API: <http://localhost:8080> (Swagger em `/swagger`, health em `/health`)
 - RabbitMQ management: <http://localhost:15672> (guest/guest)
@@ -155,6 +157,12 @@ Fora do MVP: WAF, KMS, secrets manager, circuit breaker/bulkhead, alertas (seç�
 
 **Confirmação por canal**: antes de assinar, cada signatário recebe um código de 6 dígitos em cada canal exigido (quando chega a sua vez). `POST /v1/signature-processes/{id}/signers/{signerId}/confirmations/{channel}/confirm` com `{"code":"123456"}` (200; 422 errado com `attemptsRemaining`; 410 expirado; 423 bloqueado) e `.../resend` (202; 429 com `Retry-After`). Configuração em `Confirmation` (validade 600 s, 5 tentativas, intervalo mínimo 30 s, 5 envios por canal). O código nunca é gravado em claro: só o HMAC no banco; o notificador simulado grava a mensagem em `notification_sink`, lida em desenvolvimento por `GET /v1/dev/confirmation-codes/{processId}` (admin, `Confirmation__ExposeSink=true`, ligado só no compose). Falhas simuladas: e-mail `sim-down@…`, `sim-flaky-N@…`, `sim-perm@…`.
 
+**Envio do código**: por e-mail com qualquer servidor SMTP (`Notifications__Email__*`, ver `.env.example`). SMS e WhatsApp ainda não têm serviço de envio: em Development são simulados; nos demais ambientes a criação responde 400.
+
+**Prazo**: `"expiresAt": "2027-01-31T18:00:00-03:00"` na criação (padrão 30 dias, máximo 365). Vencido sem todas as assinaturas, o processo fica `EXPIRED`, é cancelado no provider e o callback `SIGNATURE_PROCESS.EXPIRED` é enviado.
+
+**Identidade do signatário**: `"proofingSessionId"` no signatário liga uma sessão de `/v1/proofing-sessions` da mesma pessoa (mesmo CPF). O documento só vai para assinatura com todas as sessões `APPROVED`; se uma for `REJECTED`, o processo é rejeitado.
+
 **Progresso**: `progress { completedSteps, totalSteps, currentStep }` na listagem e no detalhe (com `steps`). Etapas: documento recebido, confirmação por signatário e canal, assinatura por signatário, documento final e, havendo callback, a entrega do callback de conclusão. Etapas canceladas ou com falha não contam.
 
 **Portal**: coluna *Etapas* (X/Y, barra e etapa atual ao passar o mouse), aba *Etapas* no detalhe e página *Novo processo* (`/processes/new`, upload e tabela de signatários; disponível para `client`, `operator` e `admin`, nunca para `viewer`).
@@ -165,7 +173,7 @@ O provider simulado continua sendo o padrão e nada exige credenciais. Para usar
 
 1. `cp .env.example .env` (o `.env` é ignorado pelo git e pelo Docker) e preencha as variáveis descritas no próprio arquivo.
 2. `Provider__Default=DocuSign` (ou `Lacuna`) no `.env`; `docker compose up -d --build` repassa as variáveis ao api e ao worker. Fora do Docker, API e Worker leem o `.env` automaticamente (variáveis do ambiente têm prioridade).
-3. **Webhooks** (URL pública, por exemplo um túnel): DocuSign Connect (JSON, HMAC) para `POST /v1/webhooks/docusign`; Lacuna para `POST /v1/webhooks/lacuna` com `X-Webhook-Secret`. O webhook só dispara uma reconciliação: o estado vem sempre do provider.
+3. **Webhooks** (URL pública, por exemplo um túnel): DocuSign Connect (JSON, HMAC) para `POST /v1/webhooks/docusign`; Lacuna para `POST /v1/webhooks/lacuna` com autenticação `Bearer`, `Basic` ou `X-Api-Key` (o token cadastrado no Signer é o `LACUNA_WEBHOOK_SECRET`). O webhook só dispara uma reconciliação: o estado vem sempre do provider.
 
 Detalhes: a escolha vale para **novos** processos (os existentes seguem o provider em que nasceram); com confirmação por código, o documento só é enviado ao provider depois que todos confirmam; a ordem sequencial usa o roteamento do provider; e-mail é obrigatório por signatário. Documento assinado e evidências: PDF combinado e Certificate of Completion (DocuSign); conteúdo assinado e relatório de assinaturas (Lacuna).
 

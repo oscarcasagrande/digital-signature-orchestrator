@@ -115,7 +115,6 @@ public sealed class FakeProviderAdapter(IOrchestratorDb db, IClock clock, IOptio
         var pp = await db.ProviderProcesses.FirstOrDefaultAsync(x => x.ExternalReference == externalReference, ct);
         if (pp is null) return;
         Save(pp, Read(pp) with { Cancelled = true, Status = ProviderStatuses.Cancelled }, ProviderStatuses.Cancelled);
-        await db.SaveChangesAsync(ct);
     }
 
     public async Task<ProviderFile> DownloadSignedDocumentAsync(string externalReference, byte[] originalContent,

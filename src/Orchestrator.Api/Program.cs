@@ -7,11 +7,16 @@ using Serilog;
 
 Orchestrator.Infrastructure.Providers.Real.DotEnv.Load(); // credentials come from environment variables / the git-ignored .env
 var builder = WebApplication.CreateBuilder(args);
+ProductionSafety.EnsureSafe(builder.Configuration, builder.Environment.EnvironmentName, isApi: true);
 builder.Host.UseSerilog((ctx, lc) => lc.ReadFrom.Configuration(ctx.Configuration).Enrich.FromLogContext()
     .WithOrchestratorTelemetry(ctx.Configuration, "orchestrator-api")
     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {TraceId} {Message:lj}{NewLine}{Exception}"));
 
 builder.Services.AddOrchestratorCore(builder.Configuration);
+// The body limit follows the document limit (plus room for the multipart envelope), so the documented size is what clients get.
+var maxBody = builder.Configuration.GetValue("Artifacts:MaxDocumentBytes", new Orchestrator.Application.Artifacts.ArtifactOptions().MaxDocumentBytes) + 1024 * 1024;
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = maxBody);
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => o.MultipartBodyLengthLimit = maxBody);
 builder.Services.AddOrchestratorSecurity(builder.Configuration);
 builder.Services.AddOrchestratorTelemetry(builder.Configuration, "orchestrator-api", t => t.AddAspNetCoreInstrumentation(o => o.Filter = c => !c.Request.Path.StartsWithSegments("/health")));
 builder.Services.AddEndpointsApiExplorer();
@@ -34,8 +39,11 @@ if (builder.Configuration.GetValue("Auth:Enabled", false))
 }
 app.UseRateLimiter();
 app.UseMiddleware<ActorMiddleware>();
-app.UseSwagger();
-app.UseSwaggerUI();
+if (app.Environment.IsDevelopment() || builder.Configuration.GetValue("Swagger:Enabled", false))
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 app.MapHealthChecks("/health");
 app.MapSignatureProcessEndpoints();
 app.MapConfirmationEndpoints();

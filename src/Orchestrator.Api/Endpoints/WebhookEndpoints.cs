@@ -23,9 +23,14 @@ public static class WebhookEndpoints
             if (handler is null) return Results.NotFound();
             if (ctx.Request.ContentLength > MaxBodyBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
 
-            using var reader = new StreamReader(ctx.Request.Body);
-            var body = await reader.ReadToEndAsync(ct);
-            if (body.Length > MaxBodyBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[16 * 1024];
+            for (int n; (n = await ctx.Request.Body.ReadAsync(chunk, ct)) > 0;)
+            {
+                if (buffer.Length + n > MaxBodyBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                buffer.Write(chunk, 0, n);
+            }
+            var body = buffer.ToArray();
 
             var headers = ctx.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
             var verified = handler.Verify(headers, body);

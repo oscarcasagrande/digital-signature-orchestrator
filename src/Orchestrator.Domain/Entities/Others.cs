@@ -22,6 +22,8 @@ public class Signer
     public string ConfirmationChannels { get; set; } = "";
     /// <summary>When the signer was released at the provider (confirmed and, if ordered, their turn).</summary>
     public DateTime? ReleasedAt { get; set; }
+    /// <summary>Identity proofing session that must be APPROVED before the document goes to signature; null when not required.</summary>
+    public string? ProofingSessionId { get; set; }
 
     public IReadOnlyList<string> Channels => ConfirmationChannels.Length == 0 ? [] : ConfirmationChannels.Split(',');
 }

@@ -29,6 +29,8 @@ public sealed class WorkflowEngine(
 {
     public const string Consumer = "provider-worker";
     private const string Actor = "WORKER";
+    private static readonly TimeSpan MaxIdentityWait = TimeSpan.FromMinutes(1);
+    private TimeSpan? _reschedule; // set by a handler that wants to run again instead of completing
 
     public async Task<WorkflowOutcome> ExecuteAsync(string messageId, string operationId, string correlationId,
         string? causationId, CancellationToken ct)
@@ -58,6 +60,13 @@ public sealed class WorkflowEngine(
         }
     }
 
+    /// <summary>
+    /// Records an unexpected failure that escaped the normal execution (e.g. a row the database refuses), applying the same bounded
+    /// retry/DLQ policy. Without it the message would be redelivered forever and starve the queue.
+    /// </summary>
+    public Task<WorkflowOutcome> FailAsync(string messageId, string operationId, string correlationId, string? causationId, Exception ex, CancellationToken ct) =>
+        HandleFailureAsync(messageId, operationId, correlationId, causationId, ex, ct);
+
     private async Task<WorkflowOutcome> ExecuteOnceAsync(string messageId, string operationId, string correlationId,
         string? causationId, CancellationToken ct)
     {
@@ -83,14 +92,17 @@ public sealed class WorkflowEngine(
         var p = await db.Processes.Include(x => x.Signers).FirstAsync(x => x.Id == op.ProcessId, ct);
 
         // Only pending work executes; anything else is a stale or duplicate delivery.
-        if (op.Status is not (OperationStatus.NOT_STARTED or OperationStatus.RETRY_PENDING))
+        var stale = PollState.AppliesTo(op.Type) && PollState.Of(op).MessageId is { } expected && expected != messageId;
+        if (stale || op.Status is not (OperationStatus.NOT_STARTED or OperationStatus.RETRY_PENDING))
         {
+            await CancelLateSendAsync(p, op, correlationId, causationId, now, ct);
             await db.SaveChangesAsync(ct);
             return WorkflowOutcome.Ignored;
         }
 
-        if (p.IsTerminal && op.Type != OperationType.CALLBACK_SEND) // callbacks are independent of the process state
+        if (p.IsTerminal && !OperationDomains.RunsAfterEnd(op.Type))
         {
+            await CancelLateSendAsync(p, op, correlationId, causationId, now, ct);
             op.Status = OperationStatus.CANCELLED;
             op.UpdatedAt = now;
             await db.SaveChangesAsync(ct);
@@ -100,11 +112,12 @@ public sealed class WorkflowEngine(
         op.Attempt++;
         op.NextRetryAt = null;
         op.UpdatedAt = now;
-        if (!OperationDomains.IsAuxiliary(op.Type)) p.TransitionOperational(OperationalStatus.PROCESSING, now);
 
         Exception? failure = null;
+        _reschedule = null;
         try
         {
+            if (!OperationDomains.IsAuxiliary(op.Type)) p.TransitionOperational(OperationalStatus.PROCESSING, now);
             await RunAsync(p, op, correlationId, causationId, ct);
         }
         catch (Exception ex) when (!ErrorClassifier.IsInfrastructure(ex) && !(ex is OperationCanceledException && ct.IsCancellationRequested))
@@ -117,6 +130,14 @@ public sealed class WorkflowEngine(
             op.Status = OperationStatus.COMPLETED;
             op.ErrorClass = null;
             op.UpdatedAt = clock.UtcNow;
+            if (_reschedule is { } again)
+            {
+                op.Status = OperationStatus.NOT_STARTED;
+                op.Attempt = 0;
+                op.ErrorJson = null;
+                op.NextRetryAt = op.UpdatedAt + again;
+                recorder.EnqueueOperation(op, correlationId, causationId, op.NextRetryAt.Value);
+            }
             if (!OperationDomains.IsAuxiliary(op.Type) && p.OperationalStatus == OperationalStatus.PROCESSING) p.TransitionOperational(OperationalStatus.READY, clock.UtcNow);
             await db.SaveChangesAsync(ct);
             return WorkflowOutcome.Executed;
@@ -124,6 +145,24 @@ public sealed class WorkflowEngine(
 
         log.LogWarning(failure, "Operation {OperationId} ({Type}) failed on attempt {Attempt}", op.Id, op.Type, op.Attempt);
         return await HandleFailureAsync(messageId, operationId, correlationId, causationId, failure, ct);
+    }
+
+    /// <summary>
+    /// The process ended (cancelled, expired...) while the document was being sent: the cancellation may have reached the provider before
+    /// the document did, so the signers would still be able to sign it. Cancel again, now that the send is over.
+    /// </summary>
+    private async Task CancelLateSendAsync(SignatureProcess p, Operation op, string corr, string? cause, DateTime now, CancellationToken ct)
+    {
+        if (p.BusinessStatus is not (BusinessStatus.CANCELLED or BusinessStatus.EXPIRED or BusinessStatus.REJECTED)) return;
+        var sends = op.Type == OperationType.PROVIDER_SEND_DOCUMENT
+                    || op.Type == OperationType.PROVIDER_STATUS_CHECK && Confirmation.SignerAdvancer.IsGated(p.Signers) && !await provider.SupportsPerSignerReleaseAsync(p.Id, ct);
+        if (sends) await ProviderCancellation.ScheduleAsync(db, recorder, retry, p.Id, corr, cause, now, ct);
+    }
+
+    private async Task<TimeSpan> ProviderFloorAsync(string processId, CancellationToken ct)
+    {
+        var code = await db.ProviderProcesses.AsNoTracking().Where(x => x.ProcessId == processId).Select(x => x.ProviderCode).FirstOrDefaultAsync(ct);
+        return code is not null && provider.MinPollIntervals.TryGetValue(code, out var floor) ? floor : TimeSpan.Zero;
     }
 
     /// <summary>
@@ -198,7 +237,7 @@ public sealed class WorkflowEngine(
         var p = await db.Processes.FirstOrDefaultAsync(x => x.Id == op.ProcessId, ct); // null for proofing sessions
 
         var cls = ErrorClassifier.Classify(ex);
-        var reason = Truncate(ex.Message, 500);
+        var reason = Truncate(ex is DbUpdateException ? "The database rejected the data: " + ex.GetBaseException().Message : ex.Message, 500);
         op.Attempt++;
         op.ErrorClass = cls;
         op.ErrorJson = JsonSerializer.Serialize(new { message = reason, type = ex.GetType().Name, errorClass = cls.ToString() });
@@ -211,7 +250,8 @@ public sealed class WorkflowEngine(
         {
             if (p is null || p.IsTerminal || OperationDomains.IsAuxiliary(op.Type)) return; // callback failures never change the process state
             if (p.OperationalStatus == OperationalStatus.READY) p.TransitionOperational(OperationalStatus.PROCESSING, now);
-            p.TransitionOperational(to, now);
+            // Another operation may already hold the process in DLQ/MANUAL_ACTION: this failure is recorded, that state stays.
+            if (OperationalStateMachine.CanTransition(p.OperationalStatus, to)) p.TransitionOperational(to, now);
         }
 
         async Task SetDelivery(DeliveryStatus status)
@@ -308,7 +348,6 @@ public sealed class WorkflowEngine(
             recorder.EnqueueOperation(next, corr, last == "" ? null : last, now + (delay ?? TimeSpan.Zero));
         }
 
-        var poll = TimeSpan.FromSeconds(options.Value.PollIntervalSeconds);
         var fileName = FileNameOf(p);
 
         switch (op.Type)
@@ -339,9 +378,34 @@ public sealed class WorkflowEngine(
 
             case OperationType.PROVIDER_CREATE_PROCESS:
             {
+                // Nothing leaves for the provider before the identity of every linked signer is approved.
+                var sessions = p.Signers.Where(s => s.ProofingSessionId is not null).Select(s => s.ProofingSessionId!).Distinct().ToList();
+                if (sessions.Count > 0)
+                {
+                    var results = await db.ProofingSessions.AsNoTracking().Where(s => sessions.Contains(s.Id)).Select(s => new { sessionId = s.Id, s.Result }).ToListAsync(ct);
+                    var rejected = results.Where(r => r.Result == ProofingResult.REJECTED).Select(r => r.sessionId).ToList();
+                    if (rejected.Count > 0)
+                    {
+                        Move(BusinessStatus.REJECTED);
+                        last = J("IDENTITY_REJECTED", meta: new { sessions = rejected }).Id;
+                        await Notify(BusinessStatus.REJECTED);
+                        break;
+                    }
+                    if (results.Count(r => r.Result == ProofingResult.APPROVED) < sessions.Count)
+                    {
+                        var waiting = PollState.Of(op);
+                        if (waiting.Polls == 0) last = J("IDENTITY_PENDING", meta: new { sessions }).Id;
+                        (waiting with { Polls = waiting.Polls + 1 }).SaveTo(op);
+                        // The end of the session wakes this operation; the timer only covers a wake-up lost in a race.
+                        _reschedule = PollState.Delay(waiting.Polls, options.Value, TimeSpan.Zero) is var wait && wait > MaxIdentityWait ? MaxIdentityWait : wait;
+                        break;
+                    }
+                    last = J("IDENTITY_APPROVED", meta: new { sessions }).Id;
+                }
+
                 var info = await provider.CreateProcessAsync(new CreateProviderProcessRequest(
                     p.Id, p.ExternalId, p.SignatureType,
-                    p.Signers.OrderBy(s => s.Position).Select(s => new ProviderSigner(s.Position, s.Name, s.Email, s.Document, s.Order)).ToList(), op.Attempt,
+                    p.Signers.OrderBy(s => s.Position).Select(s => new ProviderSigner(s.Position, s.Name, s.Email, s.Document, s.Order, s.SignatureType)).ToList(), op.Attempt,
                     Confirmation.SignerAdvancer.IsGated(p.Signers)), ct);
                 op.OutputJson = JsonSerializer.Serialize(new { providerProcessId = info.ProviderProcessId });
                 last = J("PROVIDER_SELECTED", "SYSTEM", Actor, new { provider = provider.Code }).Id;
@@ -366,7 +430,7 @@ public sealed class WorkflowEngine(
                 Move(BusinessStatus.SIGNATURE_IN_PROGRESS);
                 last = await advancer.AdvanceAsync(p, corr, last == "" ? null : last, ct) ?? last;
                 await Notify(BusinessStatus.SIGNATURE_IN_PROGRESS);
-                await Next(OperationType.PROVIDER_STATUS_CHECK, poll);
+                await Next(OperationType.PROVIDER_STATUS_CHECK, PollState.Delay(0, options.Value, await ProviderFloorAsync(p.Id, ct)));
                 break;
             }
 
@@ -400,12 +464,22 @@ public sealed class WorkflowEngine(
                         last = J("PROCESS_CANCELLED", "PROVIDER", provider.Code).Id;
                         await Notify(BusinessStatus.CANCELLED);
                         break;
+                    case ProviderStatuses.Expired:
+                        Move(BusinessStatus.EXPIRED);
+                        last = J("PROCESS_EXPIRED", "PROVIDER", provider.Code).Id;
+                        await Notify(BusinessStatus.EXPIRED);
+                        break;
                     default:
                         if (st.NormalizedStatus == ProviderStatuses.PartiallySigned
                             && p.BusinessStatus == BusinessStatus.SIGNATURE_IN_PROGRESS)
                         { Move(BusinessStatus.PARTIALLY_SIGNED); await Notify(BusinessStatus.PARTIALLY_SIGNED); }
                         last = await advancer.AdvanceAsync(p, corr, last == "" ? null : last, ct) ?? last;
-                        await Next(OperationType.PROVIDER_STATUS_CHECK, poll);
+                        // The same operation runs again later: fast while things move, slower while nothing changes.
+                        var state = PollState.Of(op);
+                        var progress = p.Signers.Count(s => s.Signed) + p.Signers.Count(s => s.ReleasedAt is not null);
+                        state = state with { Polls = progress == state.Progress ? state.Polls + 1 : 0, Progress = progress };
+                        state.SaveTo(op);
+                        _reschedule = PollState.Delay(state.Polls, options.Value, await ProviderFloorAsync(p.Id, ct));
                         break;
                 }
                 break;
@@ -443,6 +517,11 @@ public sealed class WorkflowEngine(
 
             case OperationType.CONFIRMATION_SEND:
                 last = await confirmations.SendAsync(op, corr, last == "" ? null : last, ct) ?? last;
+                break;
+
+            case OperationType.PROVIDER_CANCEL:
+                await provider.CancelAsync(p.Id, ct);
+                last = J("PROVIDER_CANCELLED", "PROVIDER", provider.Code).Id;
                 break;
 
             case OperationType.CALLBACK_SEND:

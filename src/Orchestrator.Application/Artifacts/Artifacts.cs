@@ -132,6 +132,7 @@ public sealed class DocumentUploadService(IOrchestratorDb db, IArtifactStore sto
         var errors = new List<FieldError>();
         if (string.IsNullOrWhiteSpace(fileName)) errors.Add(new("file", "A file name is required"));
         else if (fileName.Length > 300) errors.Add(new("file", "File name is too long (max 300)"));
+        if (contentType.Length > 200) errors.Add(new("file", "Content type is too long (max 200)"));
         if (content.Length == 0) errors.Add(new("file", "The file is empty"));
         if (content.LongLength > options.Value.MaxDocumentBytes) errors.Add(new("file", $"The file exceeds the {options.Value.MaxDocumentBytes} byte limit"));
         if (errors.Count > 0) throw new ValidationException(errors);

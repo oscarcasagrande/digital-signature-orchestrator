@@ -1,7 +1,8 @@
 namespace Orchestrator.Application.Providers;
 
 /// <summary>Signer as the provider needs to know it. Email, Document (CPF) and Order are optional so providers that do not need them are unaffected.</summary>
-public sealed record ProviderSigner(int Position, string Name, string? Email = null, string? Document = null, int? Order = null);
+public sealed record ProviderSigner(int Position, string Name, string? Email = null, string? Document = null, int? Order = null,
+    string? SignatureType = null);
 
 public sealed record CreateProviderProcessRequest(
     string ExternalReference, string ExternalId, string SignatureType, IReadOnlyList<ProviderSigner> Signers, int Attempt = 1, bool Gated = false);
@@ -18,6 +19,7 @@ public static class ProviderStatuses
     public const string Signed = "SIGNED";
     public const string Rejected = "REJECTED";
     public const string Cancelled = "CANCELLED";
+    public const string Expired = "EXPIRED";
 }
 
 /// <summary>Failure of an operation. Transient failures may be retried (policy arrives with spec 003).</summary>
@@ -48,6 +50,9 @@ public interface IProviderAdapter
     /// </summary>
     Task<bool> SupportsPerSignerReleaseAsync(string externalReference, CancellationToken ct);
     Task<ProviderStatusResult> GetStatusAsync(string externalReference, CancellationToken ct);
+    /// <summary>Minimum time between status queries of one process, by provider code (vendors penalize excessive polling); empty when unlimited.</summary>
+    IReadOnlyDictionary<string, TimeSpan> MinPollIntervals => System.Collections.ObjectModel.ReadOnlyDictionary<string, TimeSpan>.Empty;
+    /// <summary>Cancels at the provider. Idempotent; the caller saves the changes.</summary>
     Task CancelAsync(string externalReference, CancellationToken ct);
     Task<ProviderFile> DownloadSignedDocumentAsync(string externalReference, byte[] originalContent, string originalContentType, CancellationToken ct);
     Task<ProviderFile> DownloadEvidenceAsync(string externalReference, CancellationToken ct);
@@ -65,5 +70,6 @@ public sealed record ProviderWebhookResult(bool Authentic, string? ProviderProce
 public interface IProviderWebhookHandler
 {
     string ProviderCode { get; }
-    ProviderWebhookResult Verify(IReadOnlyDictionary<string, string> headers, string body);
+    /// <summary><paramref name="body"/> is the raw request body: signatures cover the exact bytes received.</summary>
+    ProviderWebhookResult Verify(IReadOnlyDictionary<string, string> headers, byte[] body);
 }

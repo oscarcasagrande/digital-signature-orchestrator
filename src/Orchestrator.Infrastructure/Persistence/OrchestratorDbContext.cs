@@ -5,8 +5,14 @@ using Orchestrator.Domain.StateMachines;
 
 namespace Orchestrator.Infrastructure.Persistence;
 
-public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options) : DbContext(options), IOrchestratorDb
+public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options, CallerContext? caller = null) : DbContext(options), IOrchestratorDb
 {
+    /// <summary>
+    /// Machine client of the current request (null for people and workers). Processes and proofing sessions of other clients are
+    /// invisible to every query of the request, so segregation never depends on how the URL was written.
+    /// </summary>
+    private string? OwnerFilter => caller?.ClientId;
+
     public DbSet<SignatureProcess> Processes => Set<SignatureProcess>();
     public DbSet<Signer> Signers => Set<Signer>();
     public DbSet<Operation> Operations => Set<Operation>();
@@ -31,6 +37,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         b.Entity<SignatureProcess>(e =>
         {
             e.ToTable("signature_process");
+            e.HasQueryFilter(x => OwnerFilter == null || x.ClientId == OwnerFilter);
             e.HasKey(x => x.Id);
             e.Property(x => x.BusinessStatus).HasConversion<string>().HasMaxLength(40);
             e.Property(x => x.OperationalStatus).HasConversion<string>().HasMaxLength(40);
@@ -45,6 +52,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Ignore(x => x.Operations); // operations also belong to proofing sessions, so there is no FK to this table
             e.HasIndex(x => x.ExternalId);
             e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => new { x.BusinessStatus, x.UpdatedAt });
+            e.HasIndex(x => x.ExpiresAt);
         });
         b.Entity<Signer>(e =>
         {
@@ -59,6 +68,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.ConfirmationChannels).HasMaxLength(40);
             e.Ignore(x => x.Channels);
             e.Property(x => x.Order).HasColumnName("sign_order");
+            e.Property(x => x.ProofingSessionId).HasMaxLength(40);
+            e.HasIndex(x => x.ProofingSessionId);
         });
         b.Entity<Operation>(e =>
         {
@@ -86,11 +97,13 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.HasKey(x => x.Id);
             e.Property(x => x.PayloadJson).HasColumnType("jsonb");
             e.HasIndex(x => x.AvailableAt).HasFilter("published_at IS NULL").HasDatabaseName("ix_outbox_unpublished");
+            e.HasIndex(x => x.PublishedAt);
         });
         b.Entity<InboxMessage>(e =>
         {
             e.ToTable("inbox_message");
             e.HasKey(x => new { x.Consumer, x.MessageId });
+            e.HasIndex(x => x.ReceivedAt);
         });
         b.Entity<IdempotencyRecord>(e =>
         {
@@ -147,6 +160,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         b.Entity<ProofingSession>(e =>
         {
             e.ToTable("proofing_session");
+            e.HasQueryFilter(x => OwnerFilter == null || x.ClientId == OwnerFilter);
             e.HasKey(x => x.Id);
             e.Property(x => x.ExternalId).HasMaxLength(200);
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);

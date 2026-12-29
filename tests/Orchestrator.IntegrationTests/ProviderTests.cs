@@ -396,12 +396,90 @@ public class ProviderTests(TestFixture f)
 
         doc.Actions[0].Status = "Completed";
         await f.WaitForStatusAsync(id, "PARTIALLY_SIGNED");
+        (await Detail(id)).GetProperty("signers").EnumerateArray().Select(s => s.GetProperty("signed").GetBoolean()).Should().Equal([true, false], "flow actions are matched by person");
         FakeVendors.LzComplete(doc.Id);
         await f.WaitForStatusAsync(id, "COMPLETED");
         var arts = (await Artifacts(id)).ToDictionary(a => a.GetProperty("type").GetString()!);
         Encoding.ASCII.GetString(await Download(id, arts["SIGNED_DOCUMENT"])).Should().Contain("%%LACUNA-SIGNED");
         Encoding.ASCII.GetString(await Download(id, arts["EVIDENCE"])).Should().Contain("lacuna signature report");
         (await Detail(id)).GetProperty("provider").GetString().Should().Be("LACUNA");
+    }
+
+    [Fact]
+    public async Task Lacuna_does_not_create_a_second_document_when_the_answer_of_the_first_was_lost()
+    {
+        FakeVendors.Fail("lz:create-lost", 1, 502);
+        var (id, _) = await CreateWithAsync("LACUNA", Signer("Ana", "ana@example.com"));
+        await f.WaitForStatusAsync(id, "SIGNATURE_IN_PROGRESS");
+        FakeVendors.Documents.Values.Count(d => d.Description == "orchestrator:" + id).Should().Be(1);
+        (await EventTypes(id)).Should().Contain("OPERATION_RETRY_SCHEDULED");
+    }
+
+    private async Task<List<JsonElement>> Operations(string id, string type) =>
+        (await f.Client.GetFromJsonAsync<JsonElement>($"/v1/signature-processes/{id}/operations?pageSize=200")).GetProperty("items")
+            .EnumerateArray().Where(o => o.GetProperty("type").GetString() == type).ToList();
+
+    [Fact]
+    public async Task A_cancellation_the_provider_refused_is_retried_until_it_gets_there()
+    {
+        var (id, _) = await CreateWithAsync("LACUNA", Signer("Ana", "ana@example.com"));
+        await f.WaitForStatusAsync(id, "SIGNATURE_IN_PROGRESS");
+        FakeVendors.Fail("lz:cancel", 2, 503);
+        (await f.Client.PostAsync($"/v1/signature-processes/{id}/cancel", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        FakeVendors.LzByRef(id)!.Status.Should().Be("Pending");
+        await WaitAsync(() => Task.FromResult(FakeVendors.LzByRef(id)!.Status == "Canceled"), 20, "cancellation at the provider");
+        await WaitAsync(async () => (await Operations(id, "PROVIDER_CANCEL")).Single().GetProperty("status").GetString() == "COMPLETED", 10, "cancel operation");
+        (await Detail(id)).GetProperty("operationalStatus").GetString().Should().Be("READY");
+    }
+
+    [Fact]
+    public async Task Cancelling_while_the_document_is_being_sent_does_not_leave_it_open_at_the_provider()
+    {
+        Selection.Default = "LACUNA";
+        string id;
+        try
+        {
+            // The download holds the process long enough to register the slow creation before the send starts.
+            id = await f.CreateProcessAsync(documentUrl: f.OriginUrl + "/slow/1500");
+            FakeVendors.LzCreateDelayMs["orchestrator:" + id] = 3000;
+            await using var scope = f.Factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            await db.Database.ExecuteSqlRawAsync("UPDATE signer SET email = 'ana@example.com' WHERE process_id = {0}", id);
+            await WaitAsync(async () => (await Operations(id, "PROVIDER_SEND_DOCUMENT")).Count == 1, 20, "send operation");
+        }
+        finally { Selection.Default = "SIMULATED"; }
+        await Task.Delay(1500); // inside the slow creation
+        (await f.Client.PostAsync($"/v1/signature-processes/{id}/cancel", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        await WaitAsync(() => Task.FromResult(FakeVendors.LzByRef(id)?.Status == "Canceled"), 20, "late document cancelled");
+    }
+
+    [Fact]
+    public async Task Waiting_for_a_signature_uses_one_status_operation_however_long_it_takes()
+    {
+        var (id, _) = await CreateWithAsync("DOCUSIGN", Signer("Ana", "ana@example.com"));
+        await f.WaitForStatusAsync(id, "SIGNATURE_IN_PROGRESS");
+        await Task.Delay(6000);
+        await using (var scope = f.Factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var op = await db.Operations.AsNoTracking().SingleAsync(o => o.ProcessId == id && o.Type == OperationType.PROVIDER_STATUS_CHECK);
+            JsonDocument.Parse(op.InputJson!).RootElement.GetProperty("Polls").GetInt32().Should().BeGreaterThan(1);
+        }
+        FakeVendors.DsComplete(FakeVendors.DsByRef(id)!.Id);
+        await f.WaitForStatusAsync(id, "COMPLETED");
+        (await Operations(id, "PROVIDER_STATUS_CHECK")).Should().ContainSingle().Which.GetProperty("status").GetString().Should().Be("COMPLETED");
+    }
+
+    [Fact]
+    public async Task Lacuna_qualified_signers_must_use_a_certificate_and_an_expired_document_expires_the_process()
+    {
+        var (id, _) = await CreateWithAsync("LACUNA", Signer("Ana", "ana@example.com"), defaults: "{\"signatureType\":\"QUALIFIED\"}");
+        await f.WaitForStatusAsync(id, "SIGNATURE_IN_PROGRESS");
+        var doc = FakeVendors.LzByRef(id)!;
+        doc.Actions.Should().OnlyContain(a => !a.Electronic);
+        doc.Status = "Expired";
+        await f.WaitForStatusAsync(id, "EXPIRED");
+        (await EventTypes(id)).Should().Contain("PROCESS_EXPIRED");
     }
 
     [Fact]
@@ -425,10 +503,10 @@ public class ProviderTests(TestFixture f)
         var doc = FakeVendors.LzByRef(id)!;
         // park the polling loop's effect: complete at the provider, then notify
         FakeVendors.LzComplete(doc.Id);
-        var body = JsonSerializer.Serialize(new { type = "DocumentConcluded", documentId = doc.Id });
+        var body = JsonSerializer.Serialize(new { type = "DocumentConcluded", data = new { id = doc.Id, name = "contract.pdf" }, eventId = Guid.NewGuid() });
         HttpRequestMessage Req(string? secret) => new(HttpMethod.Post, "/v1/webhooks/lacuna")
         {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"), Headers = { { "X-Webhook-Secret", secret ?? "" } }
+            Content = new StringContent(body, Encoding.UTF8, "application/json"), Headers = { { "Authorization", "Bearer " + (secret ?? "") } }
         };
         (await f.Client.SendAsync(Req(null))).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         (await f.Client.SendAsync(Req("wrong"))).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -444,6 +522,7 @@ public class ProviderTests(TestFixture f)
     {
         var (id, _) = await CreateWithAsync("DOCUSIGN", Signer("Ana", "ana@example.com"));
         var env = FakeVendors.DsByRef(id)!;
+        await WaitAsync(() => Task.FromResult(env.Status == "sent"), 20, "envelope sent"); // completing a draft would make the send fail
         FakeVendors.DsComplete(env.Id);
         await f.WaitForStatusAsync(id, "COMPLETED");
         var secrets = new[] { FakeVendors.DsToken, FakeVendors.ConnectKey, FakeVendors.LzApiKey, FakeVendors.LacunaSecret, "BEGIN PRIVATE KEY", FakeVendors.DsAssertions.Last() };

@@ -1,5 +1,10 @@
 name: digital-signature
 x-app-env: &app-env
+  # This file is a developer setup. In any other environment the API and the worker refuse to start with the values below.
+  ASPNETCORE_ENVIRONMENT: Development
+  DOTNET_ENVIRONMENT: Development
+  # Development only: the sample document server lives in the compose network (default: private networks are blocked).
+  Artifacts__BlockPrivateNetworks: "false"
   ConnectionStrings__Postgres: Host=postgres;Database=orchestrator;Username=orchestrator;Password=orchestrator
   S3__Endpoint: http://minio:9000
   S3__AccessKey: minioadmin
@@ -18,6 +23,7 @@ x-app-env: &app-env
   # Reconciliation: short schedule for local demos (defaults: every 60 s, stale after 120 s).
   Reconciliation__IntervalSeconds: "10"
   Reconciliation__StaleAfterSeconds: "20"
+  Workflow__MaxPollIntervalSeconds: "5"
   Retry__Default__MaxAttempts: "4"
   Retry__Default__DelaysSeconds__0: "0"
   Retry__Default__DelaysSeconds__1: "1"
@@ -36,6 +42,13 @@ x-app-env: &app-env
   LACUNA_API_KEY: ${LACUNA_API_KEY:-}
   LACUNA_BASE_URI: ${LACUNA_BASE_URI:-}
   LACUNA_WEBHOOK_SECRET: ${LACUNA_WEBHOOK_SECRET:-}
+  # Confirmation codes by e-mail: with a host in .env they are really sent; empty = simulated (this is a Development setup).
+  Notifications__Email__Host: ${Notifications__Email__Host:-}
+  Notifications__Email__Port: ${Notifications__Email__Port:-587}
+  Notifications__Email__Security: ${Notifications__Email__Security:-StartTls}
+  Notifications__Email__User: ${Notifications__Email__User:-}
+  Notifications__Email__Password: ${Notifications__Email__Password:-}
+  Notifications__Email__From: ${Notifications__Email__From:-}
 
 services:
   postgres:

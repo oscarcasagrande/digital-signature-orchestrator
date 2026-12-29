@@ -67,7 +67,7 @@ public static class DependencyInjection
                 c.Timeout = TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<ArtifactOptions>>().Value.FetchTimeoutSeconds))
             .ConfigurePrimaryHttpMessageHandler(sp =>
             {
-                var block = cfg.GetValue<bool>("Artifacts:BlockPrivateNetworks");
+                var block = cfg.GetValue("Artifacts:BlockPrivateNetworks", true);
                 var guard = new SsrfGuard(new SsrfPolicy(AllowPrivateNetworks: !block, AllowHttp: true, AllowedHosts: null));
                 return block ? GuardedConnect.CreateHandler(guard, maxRedirects: 3) : new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 3 };
             });
@@ -97,10 +97,19 @@ public static class DependencyInjection
         s.AddScoped<ReconciliationService>();
         s.AddScoped<ReconciliationQueries>();
         s.Configure<Orchestrator.Application.Confirmation.ConfirmationOptions>(cfg.GetSection("Confirmation"));
-        s.AddScoped<Orchestrator.Application.Confirmation.IConfirmationNotifier, Confirmation.SimulatedConfirmationNotifier>();
+        s.Configure<Confirmation.NotificationOptions>(cfg.GetSection("Notifications"));
+        s.AddSingleton<Confirmation.NotificationChannels>();
+        s.AddSingleton<Orchestrator.Application.Confirmation.IConfirmationChannels>(sp => sp.GetRequiredService<Confirmation.NotificationChannels>());
+        s.AddScoped<Confirmation.SimulatedConfirmationNotifier>();
+        s.AddScoped<Confirmation.SmtpConfirmationNotifier>();
+        s.AddScoped<Orchestrator.Application.Confirmation.IConfirmationNotifier, Confirmation.ChannelNotifier>();
+        s.Configure<ExpirationOptions>(cfg.GetSection("Expiration"));
+        s.AddScoped<ExpirationService>();
         s.AddScoped<Orchestrator.Application.Confirmation.ConfirmationService>();
         s.AddScoped<Orchestrator.Application.Confirmation.SignerAdvancer>();
         s.AddScoped<DocumentUploadService>();
+        s.Configure<RetentionOptions>(cfg.GetSection("Retention"));
+        s.AddScoped<DataRetentionCleaner>();
         return s;
     }
 }

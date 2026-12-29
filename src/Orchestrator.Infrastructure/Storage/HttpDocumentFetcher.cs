@@ -33,7 +33,7 @@ public sealed class HttpDocumentFetcher(HttpClient http) : IDocumentFetcher
                 if (ms.Length > maxBytes)
                     throw new OperationException($"Document exceeds the {maxBytes} byte limit", transient: false);
             }
-            var contentType = resp.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+            var contentType = resp.Content.Headers.ContentType?.MediaType is { Length: > 0 and <= 200 } mt ? mt : "application/octet-stream";
             return new FetchedDocument(ms.ToArray(), contentType);
         }
         catch (HttpRequestException ex) when (ex.InnerException is Orchestrator.Application.Callbacks.SsrfBlockedException blocked)

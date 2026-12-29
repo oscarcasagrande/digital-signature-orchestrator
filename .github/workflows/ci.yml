@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: global.json }
+      - run: dotnet build DigitalSignature.sln -c Release
+      - run: dotnet test tests/Orchestrator.UnitTests -c Release --no-build
+      - name: Vulnerable NuGet packages
+        run: |
+          dotnet list DigitalSignature.sln package --vulnerable --include-transitive | tee audit.txt
+          ! grep -qE '\b(High|Critical)\b' audit.txt
+
+  integration:
+    runs-on: ubuntu-latest # Docker is available: Testcontainers starts PostgreSQL, RabbitMQ and MinIO
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: global.json }
+      - run: dotnet test tests/Orchestrator.IntegrationTests -c Release --logger "trx;LogFileName=integration.trx"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: integration-results
+          path: "**/integration.trx"
+
+  portal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run: { working-directory: portal }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: portal/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build

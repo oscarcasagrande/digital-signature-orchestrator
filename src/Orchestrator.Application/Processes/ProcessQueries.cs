@@ -16,13 +16,13 @@ public sealed record ConfirmationDto(string Channel, string Status, int SendCoun
 
 public sealed record SignerDto(string Id, string ExternalId, string Name, string Document, bool Signed, DateTime? SignedAt,
     string? Email = null, string? Phone = null, string? SignatureType = null, int? Order = null,
-    IReadOnlyList<ConfirmationDto>? Confirmations = null, DateTime? ReleasedAt = null);
+    IReadOnlyList<ConfirmationDto>? Confirmations = null, DateTime? ReleasedAt = null, string? ProofingSessionId = null, string? ProofingResult = null);
 
 public sealed record ProcessDto(
     string ProcessId, string ExternalId, string BusinessStatus, string OperationalStatus, string SignatureType,
     IReadOnlyList<SignerDto> Signers, JsonElement? Callback, JsonElement? IdentityValidations,
     string CorrelationId, DateTime CreatedAt, DateTime UpdatedAt, DateTime? CompletedAt,
-    string? DocumentFileName, string? Provider, string Sla, ProgressDetailDto Progress);
+    string? DocumentFileName, string? Provider, string Sla, ProgressDetailDto Progress, DateTime? ExpiresAt = null);
 
 public sealed record ProcessListItem(string ProcessId, string ExternalId, string? DocumentFileName, string? Provider, int SignersSigned,
     int SignersTotal, string BusinessStatus, string OperationalStatus, DateTime CreatedAt, DateTime UpdatedAt, string Sla, ProgressDto Progress);
@@ -65,14 +65,18 @@ public sealed class ProcessQueries(IOrchestratorDb db, IClock clock, Microsoft.E
         var now = clock.UtcNow;
         var confirmations = (await db.Confirmations.AsNoTracking().Where(c => c.ProcessId == id).OrderBy(c => c.Id).ToListAsync(ct))
             .GroupBy(c => c.SignerId).ToDictionary(g => g.Key, g => g.ToList());
+        var sessionIds = p.Signers.Where(s => s.ProofingSessionId != null).Select(s => s.ProofingSessionId!).Distinct().ToList();
+        var proofing = sessionIds.Count == 0 ? [] : (await db.ProofingSessions.AsNoTracking().Where(s => sessionIds.Contains(s.Id)).Select(s => new { s.Id, s.Result }).ToListAsync(ct))
+            .ToDictionary(s => s.Id, s => s.Result.ToString());
         var progress = (await ProgressAsync([(p.Id, p.BusinessStatus, p.CallbackJson is not null)], ct))[p.Id];
         return new ProcessDto(p.Id, p.ExternalId, p.BusinessStatus.ToString(), p.OperationalStatus.ToString(), p.SignatureType,
             p.Signers.OrderBy(s => s.Position)
                 .Select(s => new SignerDto(s.Id, s.ExternalId, s.Name, SensitiveMasker.MaskDocument(s.Document), s.Signed, s.SignedAt,
                     SensitiveMasker.MaskEmail(s.Email), SensitiveMasker.MaskPhone(s.Phone), s.SignatureType, s.Order,
-                    confirmations.GetValueOrDefault(s.Id, []).Select(c => ToDto(c, now)).ToList(), s.ReleasedAt)).ToList(),
+                    confirmations.GetValueOrDefault(s.Id, []).Select(c => ToDto(c, now)).ToList(), s.ReleasedAt, s.ProofingSessionId,
+                    s.ProofingSessionId is null ? null : proofing.GetValueOrDefault(s.ProofingSessionId))).ToList(),
             Parse(p.CallbackJson), Parse(p.IdentityValidationsJson), p.CorrelationId, p.CreatedAt, p.UpdatedAt, p.CompletedAt,
-            p.DocumentFileName, provider, SlaCalculator.For(p.BusinessStatus, p.OperationalStatus, p.CreatedAt, now, sla.Value.SigningMinutes), progress);
+            p.DocumentFileName, provider, SlaCalculator.For(p.BusinessStatus, p.OperationalStatus, p.CreatedAt, now, sla.Value.SigningMinutes), progress, p.ExpiresAt);
     }
 
     private ConfirmationDto ToDto(SignerConfirmation c, DateTime now) => new(c.Channel,
@@ -196,13 +200,13 @@ public sealed class ProcessQueries(IOrchestratorDb db, IClock clock, Microsoft.E
         if (!await db.Processes.AnyAsync(x => x.Id == id, ct)) throw new NotFoundException("Process");
     }
 
-    private static (int, int) Norm(int page, int size) => (Math.Max(1, page), Math.Clamp(size <= 0 ? 50 : size, 1, MaxPageSize));
+    private static (int, int) Norm(int page, int size) => Paging.Normalize(page, size);
 
     private static JsonElement? Parse(string? json) => json is null ? null : JsonDocument.Parse(json).RootElement.Clone();
 }
 
 public sealed class CancelProcessHandler(IOrchestratorDb db, IProviderAdapter provider, EventRecorder recorder, IClock clock, Callbacks.CallbackEmitter callbacks,
-    ILogger<CancelProcessHandler> log)
+    Resilience.RetryPolicy retry, ILogger<CancelProcessHandler> log)
 {
     public async Task<ProcessSummary> HandleAsync(string id, string correlationId, CancellationToken ct)
     {
@@ -216,18 +220,26 @@ public sealed class CancelProcessHandler(IOrchestratorDb db, IProviderAdapter pr
             var now = clock.UtcNow;
             try
             {
-                p.TransitionBusiness(BusinessStatus.CANCELLED, now);
-                if (p.OperationalStatus != OperationalStatus.READY) p.OperationalStatus = OperationalStatus.READY;
-                var pending = await db.Operations.Where(o => o.ProcessId == id && o.Type != OperationType.CALLBACK_SEND && (o.Status == OperationStatus.NOT_STARTED || o.Status == OperationStatus.RETRY_PENDING)).ToListAsync(ct);
-                foreach (var o in pending) { o.Status = OperationStatus.CANCELLED; o.UpdatedAt = now; }
-                var cancelEvent = recorder.Journal(id, "PROCESS_CANCELLED", recorder.Api.Type, recorder.Api.Id, correlationId, null, new { cancelledOperations = pending.Count });
+                var cancelled = await Workflow.ProcessEnding.EndAsync(db, p, BusinessStatus.CANCELLED, now, ct);
+                var cancelEvent = recorder.Journal(id, "PROCESS_CANCELLED", recorder.Api.Type, recorder.Api.Id, correlationId, null, new { cancelledOperations = cancelled });
                 await callbacks.EmitAsync(p, BusinessStatus.CANCELLED, correlationId, cancelEvent.Id, ct);
                 await db.SaveChangesAsync(ct);
             }
             catch (DbUpdateConcurrencyException) when (attempt < 5) { continue; }
 
-            try { await provider.CancelAsync(id, ct); }
-            catch (Exception ex) { log.LogWarning(ex, "Provider cancel failed for process {ProcessId} (process stays cancelled)", id); }
+            try
+            {
+                await provider.CancelAsync(id, ct);
+                await db.SaveChangesAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                // The signers could still sign at the provider: keep trying in the background, with the usual retry/DLQ policy.
+                log.LogWarning(ex, "Provider cancel failed for process {ProcessId}; scheduled for retry", id);
+                db.ChangeTracker.Clear();
+                await Workflow.ProviderCancellation.ScheduleAsync(db, recorder, retry, id, correlationId, null, clock.UtcNow, CancellationToken.None);
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
             return Summary(p);
         }
     }

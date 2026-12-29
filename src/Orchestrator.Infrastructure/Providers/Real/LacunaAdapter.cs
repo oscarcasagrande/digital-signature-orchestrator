@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,7 +13,7 @@ namespace Orchestrator.Infrastructure.Providers.Real;
 /// Lacuna Signer REST adapter (demo environment by default; API key in <c>X-Api-Key</c>). The document is uploaded and a signature
 /// flow is created with one "Signer" action per signer (order = signer order, parallel when none). The Signer API creates a flow
 /// that starts immediately, so the whole creation happens in <see cref="SendDocumentAsync"/>; <see cref="CreateProcessAsync"/> only
-/// registers the process. Status words are matched loosely (case-insensitive prefixes) because the vendor enum names vary by version.
+/// registers the process. Contract: https://signer-lac.azurewebsites.net/swagger (DocumentStatus, ActionStatus, WebhookTypes).
 /// </summary>
 public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, LacunaOptions options, OriginalDocumentReader documents, IClock clock) : IProviderAdapter
 {
@@ -42,7 +41,8 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         ?? throw new ProviderException($"Provider process not found for reference {reference}");
 
     private sealed record Meta(string? DocumentId, int Signers, List<SignerInfo> People);
-    private sealed record SignerInfo(int Position, string Name, string? Email, string? Document, int? Order);
+    private sealed record SignerInfo(int Position, string Name, string? Email, string? Document, int? Order, string? SignatureType = null);
+    private const string TagLabel = "orchestratorRef";
 
     private static Meta ReadMeta(ProviderProcess pp) => JsonSerializer.Deserialize<Meta>(pp.MetadataJson, JsonOpts)!;
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
@@ -56,7 +56,7 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         if (noEmail.Count > 0)
             throw new ProviderException("Lacuna needs an e-mail for every signer (missing for signer " + string.Join(", ", noEmail) + ")", transient: false);
 
-        var meta = new Meta(null, r.Signers.Count, r.Signers.Select(s => new SignerInfo(s.Position, s.Name, s.Email, s.Document, s.Order)).ToList());
+        var meta = new Meta(null, r.Signers.Count, r.Signers.Select(s => new SignerInfo(s.Position, s.Name, s.Email, s.Document, s.Order, s.SignatureType)).ToList());
         var pp = new ProviderProcess
         {
             ProcessId = r.ExternalReference, ProviderCode = Code, ExternalReference = r.ExternalReference,
@@ -73,10 +73,28 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         var meta = ReadMeta(pp);
         if (meta.DocumentId is not null) return; // idempotent
 
+        // A previous attempt may have created the document and failed before saving: creating again would notify every signer twice.
+        var documentId = await FindByReferenceAsync(externalReference, ct) ?? await CreateDocumentAsync(externalReference, fileName, meta, ct);
+        pp.ProviderProcessId = documentId;
+        pp.MetadataJson = JsonSerializer.Serialize(meta with { DocumentId = documentId });
+        pp.UpdatedAt = clock.UtcNow;
+    }
+
+    private async Task<string?> FindByReferenceAsync(string reference, CancellationToken ct)
+    {
+        using var res = await CallAsync(HttpMethod.Get, $"/api/documents?Tags={Uri.EscapeDataString(TagLabel + "|" + reference)}&Limit=10", "Lacuna find document", null, ct);
+        var items = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["items"] as JsonArray;
+        return items?.FirstOrDefault(d => d?["tags"] is JsonArray tags && tags.Any(t => Str(t?["label"]) == TagLabel && Str(t?["value"]) == reference)) is { } found
+            ? Str(found["id"]) : null;
+    }
+
+    private static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    private async Task<string> CreateDocumentAsync(string externalReference, string fileName, Meta meta, CancellationToken ct)
+    {
         var doc = await documents.ReadAsync(externalReference, ct);
-        var upload = new ByteArrayContent(doc.Content);
-        upload.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        using var up = await CallAsync(HttpMethod.Post, "/api/uploads", "Lacuna upload", upload, ct);
+        using var up = await CallAsync(HttpMethod.Post, "/api/uploads/bytes", "Lacuna upload",
+            ProviderHttp.Json(new JsonObject { ["bytes"] = Convert.ToBase64String(doc.Content) }.ToJsonString()), ct);
         var uploadId = JsonNode.Parse(await up.Content.ReadAsStringAsync(ct))?["id"]?.GetValue<string>()
                        ?? throw new ProviderException("Lacuna returned no upload id", transient: false);
 
@@ -84,22 +102,20 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         {
             ["files"] = new JsonArray(new JsonObject { ["displayName"] = fileName, ["id"] = uploadId, ["name"] = fileName, ["contentType"] = doc.ContentType }),
             ["description"] = "orchestrator:" + externalReference,
+            ["tags"] = new JsonArray(new JsonObject { ["label"] = TagLabel, ["value"] = externalReference }),
             ["flowActions"] = new JsonArray(meta.People.Select(s => (JsonNode)new JsonObject
             {
                 ["type"] = "Signer",
                 ["step"] = s.Order ?? 1,
                 ["user"] = new JsonObject { ["name"] = s.Name, ["identifier"] = s.Document, ["email"] = s.Email },
-                ["allowElectronicSignature"] = true
+                // A qualified signature needs an ICP-Brasil certificate, so the electronic option must not be offered.
+                ["allowElectronicSignature"] = !string.Equals(s.SignatureType, "QUALIFIED", StringComparison.OrdinalIgnoreCase)
             }).ToArray())
         };
         using var res = await CallAsync(HttpMethod.Post, "/api/documents", "Lacuna create document", ProviderHttp.Json(body.ToJsonString()), ct);
         var parsed = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct));
-        var documentId = (parsed is JsonArray a ? a.FirstOrDefault() : parsed)?["documentId"]?.GetValue<string>()
-                         ?? throw new ProviderException("Lacuna returned no documentId", transient: false);
-
-        pp.ProviderProcessId = documentId;
-        pp.MetadataJson = JsonSerializer.Serialize(meta with { DocumentId = documentId });
-        pp.UpdatedAt = clock.UtcNow;
+        return (parsed is JsonArray a ? a.FirstOrDefault() : parsed)?["documentId"]?.GetValue<string>()
+               ?? throw new ProviderException("Lacuna returned no documentId", transient: false);
     }
 
     public async Task<ProviderStatusResult> GetStatusAsync(string externalReference, CancellationToken ct)
@@ -112,44 +128,64 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         var json = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct));
         var status = json?["status"]?.GetValue<string>() ?? "";
         var actions = json?["flowActions"]?.AsArray().ToList() ?? [];
-        var signed = new List<int>();
-        for (var i = 0; i < actions.Count && i < meta.People.Count; i++)
-        {
-            var st = actions[i]?["status"]?.GetValue<string>() ?? "";
-            if (Starts(st, "complet", "conclu", "signed")) signed.Add(meta.People[i].Position);
-        }
+        var signed = SignedPositions(meta, actions);
 
         var normalized = status switch
         {
-            _ when Starts(status, "conclu", "complet") => ProviderStatuses.Signed,
-            _ when Starts(status, "cancel") => ProviderStatuses.Cancelled,
-            _ when Starts(status, "refus", "reject", "declin") => ProviderStatuses.Rejected,
+            "Concluded" => ProviderStatuses.Signed,
+            "Canceled" => ProviderStatuses.Cancelled,
+            "Refused" => ProviderStatuses.Rejected,
+            "Expired" => ProviderStatuses.Expired,
+            // Pending, Paused and FlowConcluded (every action done, final document still being produced)
             _ when signed.Count > 0 => ProviderStatuses.PartiallySigned,
             _ => ProviderStatuses.Pending
         };
         if (normalized == ProviderStatuses.Signed) signed = meta.People.Select(p => p.Position).Order().ToList();
-        if (normalized is ProviderStatuses.Rejected or ProviderStatuses.Cancelled) signed = [];
+        if (normalized is ProviderStatuses.Rejected or ProviderStatuses.Cancelled or ProviderStatuses.Expired) signed = [];
 
         pp.NormalizedStatus = normalized;
         pp.UpdatedAt = clock.UtcNow;
         return new ProviderStatusResult(normalized, signed.Order().ToList(), pp.MetadataJson);
     }
 
-    private static bool Starts(string value, params string[] prefixes) => prefixes.Any(p => value.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+    /// <summary>The API does not promise the order of flowActions: each one is matched to its signer by document and e-mail.</summary>
+    private static List<int> SignedPositions(Meta meta, List<JsonNode?> actions)
+    {
+        static string Digits(string? s) => new((s ?? "").Where(char.IsAsciiDigit).ToArray());
+        var pending = meta.People.OrderBy(p => p.Order ?? 1).ThenBy(p => p.Position).ToList();
+        var signed = new List<int>();
+        foreach (var a in actions.OrderBy(a => a?["step"] is JsonValue v && v.TryGetValue<int>(out var step) ? step : 1))
+        {
+            var (email, document) = (Str(a?["user"]?["email"]), Digits(Str(a?["user"]?["identifier"])));
+            var person = pending.FirstOrDefault(p => string.Equals(p.Email, email, StringComparison.OrdinalIgnoreCase) && Digits(p.Document) == document)
+                         ?? pending.FirstOrDefault(p => document.Length > 0 && Digits(p.Document) == document)
+                         ?? pending.FirstOrDefault(p => string.Equals(p.Email, email, StringComparison.OrdinalIgnoreCase));
+            if (person is null) continue;
+            pending.Remove(person);
+            if (Str(a?["status"]) == "Completed") signed.Add(person.Position);
+        }
+        return signed;
+    }
+
+    /// <summary>Non-PDF documents are signed as CAdES: the result is a .p7s, not a PDF.</summary>
+    private static string Extension(string mediaType) => mediaType.Contains("pkcs7", StringComparison.OrdinalIgnoreCase) ? ".p7s" : ".pdf";
 
     public async Task CancelAsync(string externalReference, CancellationToken ct)
     {
         var pp = await db.ProviderProcesses.FirstOrDefaultAsync(x => x.ExternalReference == externalReference, ct);
         if (pp is null) return;
         var meta = ReadMeta(pp);
-        if (meta.DocumentId is not null && pp.NormalizedStatus is not (ProviderStatuses.Signed or ProviderStatuses.Cancelled))
+        if (pp.NormalizedStatus == ProviderStatuses.Signed || meta.DocumentId is not null && pp.NormalizedStatus == ProviderStatuses.Cancelled) return;
+        // No id recorded does not mean no document: a send running at the same time may have created it.
+        if ((meta.DocumentId ?? await FindByReferenceAsync(externalReference, ct)) is { } documentId)
         {
-            using var _ = await CallAsync(HttpMethod.Post, $"/api/documents/{meta.DocumentId}/cancellation",
+            using var _ = await CallAsync(HttpMethod.Post, $"/api/documents/{documentId}/cancellation",
                 "Lacuna cancel document", ProviderHttp.Json("""{"reason":"Cancelled by the orchestrator"}"""), ct);
+            pp.ProviderProcessId = documentId;
+            pp.MetadataJson = JsonSerializer.Serialize(meta with { DocumentId = documentId });
         }
         pp.NormalizedStatus = ProviderStatuses.Cancelled;
         pp.UpdatedAt = clock.UtcNow;
-        await db.SaveChangesAsync(ct);
     }
 
     public async Task<ProviderFile> DownloadSignedDocumentAsync(string externalReference, byte[] originalContent, string originalContentType, CancellationToken ct)
@@ -158,7 +194,8 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
         if (pp.NormalizedStatus != ProviderStatuses.Signed)
             throw new ProviderException($"Document is not signed yet (status {pp.NormalizedStatus})", transient: true);
         using var res = await CallAsync(HttpMethod.Get, $"/api/documents/{ReadMeta(pp).DocumentId}/content?type=Signatures", "Lacuna download signed document", null, ct);
-        return new ProviderFile(await res.Content.ReadAsByteArrayAsync(ct), res.Content.Headers.ContentType?.MediaType ?? originalContentType, "signed-" + externalReference + ".pdf");
+        var type = res.Content.Headers.ContentType?.MediaType ?? originalContentType;
+        return new ProviderFile(await res.Content.ReadAsByteArrayAsync(ct), type, "signed-" + externalReference + Extension(type));
     }
 
     public async Task<ProviderFile> DownloadEvidenceAsync(string externalReference, CancellationToken ct)
@@ -169,23 +206,28 @@ public sealed class LacunaAdapter(IOrchestratorDb db, IHttpClientFactory http, L
     }
 }
 
-/// <summary>Lacuna webhook: shared secret in <c>X-Webhook-Secret</c> (constant-time compare); the document id is read from the JSON body.</summary>
+/// <summary>
+/// Lacuna webhook. Signer does not sign the body: it sends the token registered in the organization in <c>Authorization: Bearer</c>,
+/// <c>Authorization: Basic</c> or <c>X-Api-Key</c>. Payload: <c>{ type, data: { id }, eventId }</c>.
+/// </summary>
 public sealed class LacunaWebhookHandler(LacunaOptions options) : IProviderWebhookHandler
 {
     public string ProviderCode => ProviderCodes.Lacuna;
 
-    public ProviderWebhookResult Verify(IReadOnlyDictionary<string, string> headers, string body)
+    public ProviderWebhookResult Verify(IReadOnlyDictionary<string, string> headers, byte[] body)
     {
         if (string.IsNullOrEmpty(options.WebhookSecret)) return new(false, null, null);
-        var given = headers.FirstOrDefault(h => h.Key.Equals("X-Webhook-Secret", StringComparison.OrdinalIgnoreCase)).Value ?? "";
+        string Header(string name) => headers.FirstOrDefault(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value ?? "";
+        var authorization = Header("Authorization");
+        var given = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? authorization[7..].Trim()
+            : authorization.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase) ? authorization[6..].Trim() : Header("X-Api-Key");
         var ok = CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(given)), SHA256.HashData(Encoding.UTF8.GetBytes(options.WebhookSecret)));
         if (!ok) return new(false, null, null);
         try
         {
             var json = JsonNode.Parse(body);
-            var id = json?["documentId"]?.GetValue<string>() ?? json?["data"]?["documentId"]?.GetValue<string>() ?? json?["id"]?.GetValue<string>();
-            return new(true, id, json?["type"]?.GetValue<string>() ?? json?["event"]?.GetValue<string>());
+            return new(true, json?["data"]?["id"]?.GetValue<string>(), json?["type"]?.GetValue<string>());
         }
-        catch (JsonException) { return new(true, null, null); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return new(true, null, null); } // authentic, but not an event we know
     }
 }

@@ -76,6 +76,7 @@ public static class ErrorClassifier
         OperationException oe => oe.Transient ? ErrorClass.TRANSIENT : ErrorClass.PERMANENT,
         InvalidTransitionException => ErrorClass.PERMANENT,
         ValidationException => ErrorClass.PERMANENT,
+        _ when IsRejectedData(ex) => ErrorClass.PERMANENT,
         HttpRequestException or TimeoutException or IOException or TaskCanceledException => ErrorClass.TRANSIENT,
         _ => ErrorClass.UNKNOWN
     };
@@ -88,8 +89,21 @@ public static class ErrorClassifier
         _ => ErrorClass.UNKNOWN
     };
 
-    /// <summary>Infrastructure failures are not operation failures: they must requeue the message, not consume attempts.</summary>
-    public static bool IsInfrastructure(Exception ex) => ex is DbException or DbUpdateException;
+    /// <summary>
+    /// Infrastructure failures (database unreachable, deadlock, lost optimistic race) are not operation failures: they must requeue
+    /// the message, not consume attempts. A row PostgreSQL refuses (value too long, invalid text) fails the same way on every
+    /// delivery, so it is NOT infrastructure: it has to follow the bounded retry/DLQ policy.
+    /// </summary>
+    public static bool IsInfrastructure(Exception ex) => ex is DbException or DbUpdateException && !IsRejectedData(ex);
+
+    /// <summary>SQLSTATE class 22 (data exception) or 23 (integrity violation, except unique: that is a lost race).</summary>
+    public static bool IsRejectedData(Exception ex)
+    {
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+            if (e is DbException { SqlState: { } s })
+                return s != "23505" && (s.StartsWith("22", StringComparison.Ordinal) || s.StartsWith("23", StringComparison.Ordinal));
+        return false;
+    }
 }
 
 /// <summary>Integration domains. Each has its own command queue and DLQ (queue name equals domain name).</summary>
@@ -108,7 +122,7 @@ public static class OperationDomains
         OperationType.DOCUMENT_DOWNLOAD or OperationType.DOCUMENT_STORE
             or OperationType.SIGNED_DOCUMENT_DOWNLOAD or OperationType.SIGNED_DOCUMENT_STORE => Artifact,
         OperationType.PROVIDER_CREATE_PROCESS or OperationType.PROVIDER_SEND_DOCUMENT
-            or OperationType.PROVIDER_STATUS_CHECK => SignatureProvider,
+            or OperationType.PROVIDER_STATUS_CHECK or OperationType.PROVIDER_CANCEL => SignatureProvider,
         OperationType.IDENTITY_VALIDATION => IdentityProofing,
         OperationType.CONFIRMATION_SEND or OperationType.CONFIRMATION_VERIFY => Notification,
         OperationType.CALLBACK_SEND or OperationType.OUTPUT_DELIVERY => Callback,
@@ -118,7 +132,10 @@ public static class OperationDomains
     public static string QueueFor(OperationType type) => DomainOf(type);
 
     /// <summary>Auxiliary operations never change the operational state of the process (they run beside the main flow).</summary>
-    public static bool IsAuxiliary(OperationType type) => type is OperationType.CALLBACK_SEND or OperationType.CONFIRMATION_SEND;
+    public static bool IsAuxiliary(OperationType type) => type is OperationType.CALLBACK_SEND or OperationType.CONFIRMATION_SEND or OperationType.PROVIDER_CANCEL;
+
+    /// <summary>Operations that still run after the process reached a final state.</summary>
+    public static bool RunsAfterEnd(OperationType type) => type is OperationType.CALLBACK_SEND or OperationType.PROVIDER_CANCEL;
     public static string DlqFor(string domain) => domain + "-dlq";
 }
 
@@ -131,8 +148,7 @@ public sealed class DeadLetterQueries(IOrchestratorDb db, CallerContext? caller 
     {
         if (domain is not null && !OperationDomains.All.Contains(domain))
             throw new ValidationException([new FieldError("domain", $"Must be one of {string.Join(", ", OperationDomains.All)}")]);
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize <= 0 ? 50 : pageSize, 1, ProcessQueries.MaxPageSize);
+        (page, pageSize) = Paging.Normalize(page, pageSize);
         var q = db.DeadLetters.AsNoTracking().Where(d => resolved ? d.ResolvedAt != null : d.ResolvedAt == null);
         if (caller?.ClientId is { } clientId)
             q = q.Where(d => db.Processes.Any(p => p.Id == d.ProcessId && p.ClientId == clientId)

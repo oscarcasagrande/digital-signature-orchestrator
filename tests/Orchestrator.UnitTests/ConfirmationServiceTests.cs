@@ -103,6 +103,26 @@ public class ConfirmationServiceTests
     }
 
     [Fact]
+    public async Task Confirming_runs_the_pending_status_check_now_and_retires_its_older_message()
+    {
+        var e = Env.Create();
+        var (p, _, _) = await e.SentAsync();
+        var check = Orchestrator.Application.Processes.CreateProcessHandler.NewOperation(p.Id, OperationType.PROVIDER_STATUS_CHECK, 0, Env.T0, 4);
+        check.NextRetryAt = Env.T0.AddMinutes(15);
+        new Orchestrator.Application.Workflow.PollState(7, 0, "msg_old").SaveTo(check);
+        e.Db.Operations.Add(check);
+        await e.Db.SaveChangesAsync();
+
+        await e.Verify(e.Notifier.LastCode);
+
+        var message = (await e.Db.Outbox.AsNoTracking().ToListAsync()).Single(o => o.PayloadJson.Contains(check.Id));
+        message.AvailableAt.Should().Be(Env.T0);
+        var saved = await e.Db.Operations.AsNoTracking().SingleAsync(o => o.Id == check.Id);
+        Orchestrator.Application.Workflow.PollState.Of(saved).MessageId.Should().Be(message.Id);
+        saved.NextRetryAt.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Correct_code_confirms_once_and_is_recorded_as_a_verify_operation()
     {
         var e = Env.Create();

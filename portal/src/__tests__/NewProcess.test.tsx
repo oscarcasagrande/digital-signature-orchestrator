@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { detail, listItem, mockApi, processRoutes, renderApp } from './mockApi';
@@ -55,6 +55,25 @@ describe('new process form', () => {
     expect(await screen.findByText('Obrigatório para confirmação por e-mail.')).toBeInTheDocument();
     expect(screen.getByText('Obrigatório para confirmação por SMS ou WhatsApp.')).toBeInTheDocument();
     expect(api.calls).toHaveLength(0);
+  });
+
+  it('sends the deadline in UTC and the identity session of the signer', async () => {
+    const api = mockApi(routes());
+    renderApp('/processes/new');
+    await fillBase();
+    await fillFirstSigner();
+    fireEvent.change(screen.getByLabelText(/Prazo para assinar/), { target: { value: '2020-01-01T10:00' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Iniciar processo' }));
+    expect(await screen.findByText('O prazo deve estar no futuro.')).toBeInTheDocument();
+    expect(api.calls).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText(/Prazo para assinar/), { target: { value: '2099-01-31T10:00' } });
+    await userEvent.type(screen.getByLabelText('Sessão de identidade do signatário 1'), 'prf_1');
+    await userEvent.click(screen.getByRole('button', { name: 'Iniciar processo' }));
+    await waitFor(() => expect(api.calls.some((c) => c.path === '/v1/signature-processes' && c.method === 'POST')).toBe(true));
+    const body = api.calls.find((c) => c.path === '/v1/signature-processes' && c.method === 'POST')!.body as { expiresAt: string; signers: Array<{ proofingSessionId: string }> };
+    expect(body.expiresAt).toBe(new Date('2099-01-31T10:00').toISOString());
+    expect(body.signers[0].proofingSessionId).toBe('prf_1');
   });
 
   it('adds and removes signers in the table', async () => {

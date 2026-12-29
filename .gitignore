@@ -12,3 +12,12 @@ TestResults/
 .env.*
 !.env.example
 docs/AUDITORIA-PUBLICACAO.md
+
+
+# Private keys and local secrets
+*.pem
+*.key
+*.pfx
+*.p12
+secrets*.json
+appsettings.*.local.json

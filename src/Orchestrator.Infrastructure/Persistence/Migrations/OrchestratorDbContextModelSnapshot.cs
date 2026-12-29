@@ -17,7 +17,7 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.31")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -454,6 +454,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                     b.HasKey("Consumer", "MessageId")
                         .HasName("pk_inbox_message");
 
+                    b.HasIndex("ReceivedAt")
+                        .HasDatabaseName("ix_inbox_message_received_at");
+
                     b.ToTable("inbox_message", (string)null);
                 });
 
@@ -687,6 +690,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_outbox_unpublished")
                         .HasFilter("published_at IS NULL");
 
+                    b.HasIndex("PublishedAt")
+                        .HasDatabaseName("ix_outbox_event_published_at");
+
                     b.ToTable("outbox_event", (string)null);
                 });
 
@@ -899,6 +905,10 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(300)")
                         .HasColumnName("document_file_name");
 
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
                     b.Property<string>("ExternalId")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -945,8 +955,14 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                     b.HasIndex("CreatedAt")
                         .HasDatabaseName("ix_signature_process_created_at");
 
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("ix_signature_process_expires_at");
+
                     b.HasIndex("ExternalId")
                         .HasDatabaseName("ix_signature_process_external_id");
+
+                    b.HasIndex("BusinessStatus", "UpdatedAt")
+                        .HasDatabaseName("ix_signature_process_business_status_updated_at");
 
                     b.ToTable("signature_process", (string)null);
                 });
@@ -1004,6 +1020,11 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("process_id");
 
+                    b.Property<string>("ProofingSessionId")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("proofing_session_id");
+
                     b.Property<DateTime?>("ReleasedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("released_at");
@@ -1026,6 +1047,9 @@ namespace Orchestrator.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ProcessId")
                         .HasDatabaseName("ix_signer_process_id");
+
+                    b.HasIndex("ProofingSessionId")
+                        .HasDatabaseName("ix_signer_proofing_session_id");
 
                     b.ToTable("signer", (string)null);
                 });

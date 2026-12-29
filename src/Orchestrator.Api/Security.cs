@@ -136,10 +136,19 @@ public static class SecurityExtensions
 /// Enforces authentication, the role matrix and client segregation; fills CallerContext and the audit actor
 /// from the validated token. Only registered when Auth:Enabled is true.
 /// </summary>
-public sealed partial class AccessMiddleware(RequestDelegate next, ILogger<AccessMiddleware> log)
+public sealed class AccessMiddleware(RequestDelegate next, ILogger<AccessMiddleware> log)
 {
-    [System.Text.RegularExpressions.GeneratedRegex(@"^/v1/(signature-processes|proofing-sessions|callbacks)/([^/]+)")]
-    private static partial System.Text.RegularExpressions.Regex OwnedRoute();
+    /// <summary>
+    /// Resource and id of the matched endpoint. Taken from the route itself (not from the raw URL), so it follows the same
+    /// matching rules as routing: case, encoding and trailing slashes cannot bypass the owner check.
+    /// </summary>
+    private static (string Resource, string Id)? OwnedRoute(HttpContext ctx)
+    {
+        if (ctx.GetEndpoint() is not RouteEndpoint e) return null;
+        var resource = (e.RoutePattern.RawText ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1);
+        var id = ctx.Request.RouteValues[resource == "callbacks" ? "callbackId" : "id"] as string;
+        return resource is "signature-processes" or "proofing-sessions" or "callbacks" && id is not null ? (resource, id) : null;
+    }
 
     private static bool Public(PathString path) =>
         path.StartsWithSegments("/health") || path.StartsWithSegments("/swagger") || path.StartsWithSegments("/v1/downloads")
@@ -175,10 +184,10 @@ public sealed partial class AccessMiddleware(RequestDelegate next, ILogger<Acces
         actor.Type = machineClient ? "CONSUMER" : "OPERATOR";
         actor.Id = user;
 
-        if (caller.ClientId is { } clientId && OwnedRoute().Match(ctx.Request.Path.Value ?? "") is { Success: true } m)
+        if (caller.ClientId is { } clientId && OwnedRoute(ctx) is { } route)
         {
-            var id = m.Groups[2].Value;
-            var owns = m.Groups[1].Value switch
+            var id = route.Id;
+            var owns = route.Resource switch
             {
                 "signature-processes" => await db.Processes.AsNoTracking().AnyAsync(p => p.Id == id && p.ClientId == clientId, ctx.RequestAborted),
                 "proofing-sessions" => await db.ProofingSessions.AsNoTracking().AnyAsync(s => s.Id == id && s.ClientId == clientId, ctx.RequestAborted),
